@@ -12,10 +12,10 @@ from app.store import MemoryStore
 
 
 def trace(team="aa", status=200, ms=100.0, inr=0.01, tokens=10, error="", provider="groq",
-          route="/v1/chat/completions", cache="miss", synthetic="False"):
+          route="/v1/chat/completions", cache="miss", synthetic="False", fallbacks=""):
     return {"ts": datetime.now(timezone.utc).isoformat(), "team": team, "status": status,
             "ms": ms, "inr": inr, "tokens": tokens, "error": error, "provider": provider,
-            "route": route, "cache": cache, "synthetic": synthetic}
+            "route": route, "cache": cache, "synthetic": synthetic, "fallbacks": fallbacks}
 
 
 def test_percentile_is_nearest_rank():
@@ -132,4 +132,33 @@ def test_the_page_carries_the_simulated_data_warning(app):
     page = TestClient(application).get("/api/eval/dashboard").text
     assert "Simulated data" in page
     assert "must not be" in page  # "must not be presented as a real provider's"
-    assert "By provider" in page and "Recent requests" in page
+    assert "Providers" in page and "Recent requests" in page
+
+
+def test_the_empty_page_says_how_to_make_the_first_request(app):
+    """With no traces the page is an instruction, not a broken chart."""
+    application, _ = app
+    page = TestClient(application).get("/api/eval/dashboard").text
+    assert "No requests yet" in page
+    assert "/api/eval/team" in page and "/v1/chat/completions" in page
+    assert "X-Admin-Key" in page
+
+
+def test_the_summary_carries_what_the_page_shows():
+    traces = [trace(provider="groq", cache="hit", inr=0.004),
+              trace(provider="gemini", cache="miss", fallbacks="groq", status=500, error="boom")]
+    out = summarise(traces, minutes=60)
+    w = out["window"]
+    assert w["cache_hits"] == 1 and w["cache_hit_rate"] == 0.5
+    assert w["fallbacks"] == 1
+    assert len(out["series"]) == 24
+    assert sum(point["requests"] for point in out["series"]) == 2
+    assert out["status"]["state"] in ("serving", "degraded")
+    assert set(out["status"]) == {"state", "detail", "providers"}
+    # every provider the process knows about is listed, with its vendor and model
+    names = {row["name"] for row in out["providers"]}
+    assert {"groq", "gemini"} <= names
+    gemini = [row for row in out["providers"] if row["name"] == "gemini"][0]
+    assert gemini["vendor"] == "gemini"
+    assert "configured" in gemini and "share" in gemini
+    assert gemini["share"] == 0.5

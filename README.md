@@ -68,7 +68,7 @@ in-process.
 python3 -m venv .v && . .v/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # then set GROQ_API_KEY and GEMINI_API_KEY
-python -m pytest -q             # 112 passed, 12 skipped
+python -m pytest -q             # 114 passed, 12 skipped
 python -m uvicorn app.main:app --port 8000
 ```
 
@@ -87,7 +87,7 @@ claim. [SUBMISSION.md](SUBMISSION.md) is the short write-up.
 
 Proven, with the evidence named:
 
-- **124 tests pass** with a real Postgres 16 and a real Redis; 112 pass and 12 skip
+- **126 tests pass** with a real Postgres 16 and a real Redis; 114 pass and 12 skip
   with neither. Every provider call in the suite goes through a stub, so the
   tests prove the gateway's behaviour, not a model's.
 - **A real Gemini call works**: HTTP 200, model `gemini-3.5-flash-lite`, 0.6 s,
@@ -218,7 +218,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 124 passed
+# expect: 126 passed
 ```
 
 ## Docker
@@ -234,9 +234,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 112 pass with no Postgres and no Redis.
+- 114 pass with no Postgres and no Redis.
 - 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (124 pass in total). The Postgres-only trace path is covered by two
+  otherwise (126 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
