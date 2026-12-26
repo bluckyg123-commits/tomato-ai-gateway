@@ -85,7 +85,7 @@ with the reason when a configured dependency is unreachable.
 - `X-Tomato-Chaos: fail-provider=<name>` to force a provider failure: `chaos_provider()` in `app/main.py`, used by the failover demo.
 - `POST /api/eval/team` to mint a team key, `GET /api/eval/providers` to list providers: `app/main.py`.
 - Unknown model names, including `auto`, follow the team policy: `providers.order()`.
-- Eval hooks behind an environment flag (`EVAL_HOOKS`), with `ADMIN_KEY` gating the whole `/api/eval` surface when set: `app/prompts.py`, `app/dashboard.py`, `app/admin.py`.
+- Eval hooks behind an environment flag (`EVAL_HOOKS`), with `ADMIN_KEY` gating writes to `/api/eval` when set while the dashboard, trace summary and provider list stay readable: `app/prompts.py`, `app/dashboard.py`, `app/admin.py`.
 
 ## Honesty section, which is the part I would want a reviewer to read
 
