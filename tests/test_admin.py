@@ -14,7 +14,9 @@ import pytest
 os.environ.update(
     EVAL_HOOKS="true",
     GROQ_BASE_URL="http://groq",
+    GROQ_API_KEY="test-key",
     GEMINI_BASE_URL="http://gemini",
+    GEMINI_API_KEY="test-key",
     GROQ_MODEL="a",
     GEMINI_MODEL="b",
     GROQ_PRICE="0.5",

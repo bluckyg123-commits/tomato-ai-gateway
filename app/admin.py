@@ -14,10 +14,11 @@ shows a demo value that is labelled as a demo, because a real key in a public
 README is a published key.
 """
 import hmac
-import os
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+
+from . import env
 
 HEADER = "x-admin-key"
 QUERY = "admin_key"
@@ -25,7 +26,7 @@ PREFIX = "/api/eval"
 
 
 def configured() -> str:
-    return (os.getenv("ADMIN_KEY") or "").strip()
+    return env.read("ADMIN_KEY")
 
 
 def supplied(request: Request) -> str:

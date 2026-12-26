@@ -16,6 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import admin
+from . import env
 from . import agent
 from . import cache as semantic_cache
 from . import dashboard
@@ -50,12 +51,24 @@ class Team(BaseModel):
     policy: str = "cheapest"
 
 
+def failed_message(attempt) -> str:
+    """Why every provider failed, in the words an operator needs.
+
+    Provider names and HTTP statuses only: never a key, a header or a body, so
+    this can sit in a public error response. "gemini 400" means the key or the
+    request was rejected; "gemini 404" means the model is not available to that
+    key; "gemini skipped" means the breaker is open from an earlier failure.
+    """
+    detail = getattr(attempt, "detail", None) or []
+    return "All providers failed: " + ", ".join(detail) if detail else "All providers failed"
+
+
 def error(status: int, msg: str, code: str) -> JSONResponse:
     return JSONResponse({"error": {"message": msg, "type": code, "code": code}}, status)
 
 
 def hooks_on() -> bool:
-    return os.getenv("EVAL_HOOKS") == "true"
+    return env.flag("EVAL_HOOKS")
 
 
 def safe_error(exc: Exception) -> str:
@@ -304,7 +317,7 @@ def create_app(store=None) -> FastAPI:
             store = request.app.state.store = build_store(pv.max_price())
         await store.start()  # idempotent
         if not getattr(request.app.state, "breakers_shared", False):
-            request.app.state.breakers_shared = await pv.set_breakers(os.getenv("REDIS_URL"))
+            request.app.state.breakers_shared = await pv.set_breakers(env.read("REDIS_URL") or None)
         if not getattr(request.app.state, "cache_ready", False):
             request.app.state.cache_ready = True
             embedder = semantic_cache.build_embedder()
@@ -352,14 +365,14 @@ def create_app(store=None) -> FastAPI:
         a misconfigured deploy is visible from the health check itself instead of
         needing a hunt through logs.
         """
-        dsn = (os.getenv("DATABASE_URL") or "").strip()
-        redis_url = (os.getenv("REDIS_URL") or "").strip()
+        dsn = env.read("DATABASE_URL")
+        redis_url = env.read("REDIS_URL")
         report: dict = {
             "ok": True,
             "service": "tomato-gateway",
             "postgres": {"configured": bool(dsn)},
             "redis": {"configured": bool(redis_url)},
-            "admin_key": {"set": bool((os.getenv("ADMIN_KEY") or "").strip())},
+            "admin_key": {"set": bool(env.read("ADMIN_KEY"))},
             "eval_hooks": hooks_on(),
             "semantic_cache": {"configured": bool((os.getenv("SEMANTIC_CACHE") == "true"
                                                    and (os.getenv("GEMINI_API_KEY") or "").strip()))},
@@ -533,7 +546,7 @@ def create_app(store=None) -> FastAPI:
             attempt = await pv.call(body, policy, failed)
             if attempt.response is None or attempt.payload is None:
                 trace.update(status=503, error="providers_unavailable")
-                return error(503, "All providers failed", "providers_unavailable")
+                return error(503, failed_message(attempt), "providers_unavailable")
             tokens = usage_tokens(attempt.payload)
 
             spec = json_schema.wanted(body)

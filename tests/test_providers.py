@@ -11,7 +11,9 @@ import pytest
 os.environ.update(
     EVAL_HOOKS="true",
     GROQ_BASE_URL="http://groq",
+    GROQ_API_KEY="test-key",
     GEMINI_BASE_URL="http://gemini",
+    GEMINI_API_KEY="test-key",
     GROQ_MODEL="a",
     GEMINI_MODEL="b",
     GROQ_PRICE="0.5",
@@ -48,6 +50,7 @@ def test_a_third_provider_is_added_by_configuration(monkeypatch):
 
 def test_a_configured_provider_joins_routing_and_the_fallback_order(monkeypatch):
     monkeypatch.setenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setenv("OPENROUTER_MODEL", "openrouter/free")
     monkeypatch.setenv("OPENROUTER_PRICE", "0.01")
     monkeypatch.setattr(pv, "PROVIDERS", pv.load())
@@ -67,6 +70,7 @@ def test_a_half_configured_name_does_not_become_a_provider(monkeypatch):
 def test_an_added_provider_is_routed_like_any_other(monkeypatch):
     """End to end: groq fails, the config-added provider serves the request."""
     monkeypatch.setenv("OPENROUTER_BASE_URL", "https://openrouter.test/v1")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setenv("OPENROUTER_MODEL", "openrouter/free")
     monkeypatch.setattr(pv, "PROVIDERS", pv.load())
     monkeypatch.setattr(pv, "breakers", pv.MemoryBreakers())

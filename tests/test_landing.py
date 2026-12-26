@@ -12,7 +12,9 @@ import pytest
 os.environ.update(
     EVAL_HOOKS="true",
     GROQ_BASE_URL="http://groq",
+    GROQ_API_KEY="test-key",
     GEMINI_BASE_URL="http://gemini",
+    GEMINI_API_KEY="test-key",
     GROQ_MODEL="openai/gpt-oss-120b",
     GEMINI_MODEL="gemini-3.5-flash-lite",
     GROQ_PRICE="0.03",

@@ -68,7 +68,7 @@ in-process.
 python3 -m venv .v && . .v/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # then set GROQ_API_KEY and GEMINI_API_KEY
-python -m pytest -q             # 100 passed, 12 skipped
+python -m pytest -q             # 111 passed, 12 skipped
 python -m uvicorn app.main:app --port 8000
 ```
 
@@ -87,7 +87,7 @@ claim. [SUBMISSION.md](SUBMISSION.md) is the short write-up.
 
 Proven, with the evidence named:
 
-- **112 tests pass** with a real Postgres 16 and a real Redis; 100 pass and 12 skip
+- **123 tests pass** with a real Postgres 16 and a real Redis; 111 pass and 12 skip
   with neither. Every provider call in the suite goes through a stub, so the
   tests prove the gateway's behaviour, not a model's.
 - **A real Gemini call works**: HTTP 200, model `gemini-3.5-flash-lite`, 0.6 s,
@@ -138,6 +138,20 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | `SEMANTIC_CACHE` | `true` turns the cache on. Off by default: it costs one embedding call per request |
 | `EMBED_MODEL` | embedding model id, default `gemini-embedding-2`. It is part of the cache key |
 | `EMBED_DIM` | embedding width, default `768`, which is also the pgvector column width. It is sent as `outputDimensionality`, so the model is never asked for a default width |
+
+Every value is read through `app/env.py`, which trims whitespace, drops one pair
+of surrounding quotes and treats what is left as empty when it is blank. That is
+not politeness: a key pasted into a hosting dashboard with a trailing newline is
+non-empty, so the provider would count as configured, and then `httpx` refuses to
+put a header value containing a newline on the wire, so every request dies inside
+the process and the caller gets a 503 that blames the provider. A provider is
+counted as usable only when it has a base URL, a model and a key; a local stub is
+exempt, which is what the tests and a no-keys demo run against.
+
+When every provider fails, the 503 says which ones and with what status:
+`All providers failed: gemini 400, groq 401`. Names and statuses only, never a
+key, a header or a body, so the message is safe on a public endpoint and still
+tells an operator which single field to look at.
 | `CACHE_MAX_DISTANCE` | cosine distance a hit may have, default `0.08` (about 0.92 similarity) |
 | `CACHE_TTL_SECONDS` | how long an entry may be served, default `3600` |
 
@@ -198,7 +212,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 112 passed
+# expect: 123 passed
 ```
 
 ## Docker
@@ -214,9 +228,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 100 pass with no Postgres and no Redis.
+- 111 pass with no Postgres and no Redis.
 - 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (112 pass in total). The Postgres-only trace path is covered by two
+  otherwise (123 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 

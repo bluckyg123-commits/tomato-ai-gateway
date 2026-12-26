@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from . import env
+
 WEIGHT_KEYS = ("price", "latency", "quality")  # price is INR per 1K tokens
 DEFAULT_MAX_TOKENS = 1024  # only used to size a budget reservation
 ATTEMPTS_PER_PROVIDER = 2
@@ -38,7 +40,7 @@ def provider_names() -> tuple[str, ...]:
         name = key[: -len("_BASE_URL")].lower()
         if not name or name in names:
             continue
-        if os.getenv(f"{name.upper()}_MODEL"):
+        if env.read(f"{name.upper()}_MODEL"):
             names.append(name)
     return tuple(names)
 
@@ -67,7 +69,7 @@ def load(names: tuple[str, ...] | None = None) -> dict:
     out = {}
     for n in (names if names is not None else provider_names()):
         p = n.upper()
-        out[n] = {k: os.getenv(f"{p}_{k.upper()}", "") for k in ("base_url", "api_key", "model")}
+        out[n] = {k: env.read(f"{p}_{k.upper()}") for k in ("base_url", "api_key", "model")}
         for k in WEIGHT_KEYS:
             try:
                 out[n][k] = float(os.getenv(f"{p}_{k.upper()}", "1"))
@@ -106,6 +108,7 @@ class Attempt:
     payload: dict | None = None  # parsed JSON body for non-stream calls
     fallbacks: list[str] = field(default_factory=list)
     error: str | None = None
+    detail: list[str] = field(default_factory=list)  # "gemini 400", "groq 401": names and statuses only
 
 
 class Breaker:
@@ -217,9 +220,17 @@ async def set_breakers(redis_url: str | None) -> bool:
 
 
 def configured(name: str) -> bool:
-    """A provider is usable once we know where to send and which model to ask for."""
+    """A provider is usable once we know where to send, what to ask for, and how to authenticate.
+
+    The key counts: a real endpoint with no key answers 401 to every request, so
+    calling that provider "usable" is how a deployment ends up reporting itself
+    healthy while every call fails. A local stub is exempt, because that is what
+    the tests and a no-keys demo run against.
+    """
     p = PROVIDERS[name]
-    return bool(p["base_url"] and p["model"])
+    if not (p["base_url"] and p["model"]):
+        return False
+    return bool(p["api_key"]) or is_synthetic(name)
 
 
 def usable() -> list[str]:
@@ -287,9 +298,11 @@ async def call(body: dict, policy: str, failed: str | None = None, skip: set[str
     stream = bool(body.get("stream"))
     skip = skip or set()
     fallbacks: list[str] = []
+    detail: list[str] = []
     for name in order(body.get("model"), policy):
         if name == failed or name in skip or not await breakers.allow(name):
             fallbacks.append(name)
+            detail.append(f"{name} skipped")
             continue
         for attempt in range(ATTEMPTS_PER_PROVIDER):
             r = await _send(name, body, stream)
@@ -329,10 +342,13 @@ async def call(body: dict, policy: str, failed: str | None = None, skip: set[str
                 break
             await r.aclose()
             if r.status_code != 429 and r.status_code < 500:
+                detail.append(f"{name} {r.status_code}")
                 break  # a 4xx that is not ours to retry
             if attempt + 1 < ATTEMPTS_PER_PROVIDER:
                 await asyncio.sleep(BACKOFF_SECONDS)
         # Every success path returns above, so reaching here means this provider failed.
         await breakers.record(name, False)
         fallbacks.append(name)
-    return Attempt(fallbacks=fallbacks, error="all providers failed")
+        if not any(d.startswith(name + " ") for d in detail):
+            detail.append(f"{name} failed")
+    return Attempt(fallbacks=fallbacks, error="all providers failed", detail=detail)

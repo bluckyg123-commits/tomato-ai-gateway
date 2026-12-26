@@ -19,6 +19,7 @@ import uuid
 from datetime import datetime, timezone
 from collections import deque
 
+from . import env
 from .limits import Reservation
 
 WINDOW_SECONDS = 60
@@ -382,8 +383,8 @@ class PostgresStore:
 
 
 def build_store(price_per_1k: float = 1.0):
-    dsn = (os.getenv("DATABASE_URL") or "").strip()
-    redis_url = (os.getenv("REDIS_URL") or "").strip()
+    dsn = env.read("DATABASE_URL")
+    redis_url = env.read("REDIS_URL")
     if dsn:
         return PostgresStore(dsn, redis_url or None, price_per_1k)
     return MemoryStore(price_per_1k)

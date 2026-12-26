@@ -13,11 +13,12 @@ that says plainly when any of it came from a stub provider instead of a real
 model. Nothing here writes anything.
 """
 import math
-import os
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+
+from . import env
 
 WINDOW_MINUTES = 60
 MAX_TRACES = 5000
@@ -26,7 +27,7 @@ RECENT_ROWS = 50
 
 def hooks_on() -> bool:
     """Same switch as the rest of /api/eval: the dashboard is demo surface."""
-    return os.getenv("EVAL_HOOKS") == "true"
+    return env.flag("EVAL_HOOKS")
 
 
 def _num(value, default=0.0) -> float:

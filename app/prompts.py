@@ -35,6 +35,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from . import env
 from . import providers as pv
 from .limits import estimate_cost
 from .store import PostgresStore
@@ -271,7 +272,7 @@ async def registry_for(request: Request, store):
 
 def require_hooks() -> None:
     """The whole surface is demo-only, same switch as the rest of /api/eval."""
-    if os.getenv("EVAL_HOOKS") != "true":
+    if not env.flag("EVAL_HOOKS"):
         raise HTTPException(404, "Not found")
 
 
