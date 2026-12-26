@@ -19,6 +19,7 @@ from . import admin
 from . import env
 from . import agent
 from . import cache as semantic_cache
+from . import control
 from . import dashboard
 from . import prompts
 from . import providers as pv
@@ -351,6 +352,7 @@ def create_app(store=None) -> FastAPI:
     admin.gate(app)  # /api/eval needs ADMIN_KEY when it is set; everything else is untouched
     app.include_router(agent.router)
     app.include_router(dashboard.build_router(get_store))
+    app.include_router(control.build_router())
     app.include_router(prompts.build_router(get_store))
 
     @app.post("/api/eval/team")
@@ -364,6 +366,40 @@ def create_app(store=None) -> FastAPI:
         key = "tm-" + secrets.token_urlsafe(24)
         await store.put_team(hashlib.sha256(key.encode()).hexdigest(), cfg.model_dump())
         return {"api_key": key}
+
+    @app.get("/api/eval/teams")
+    async def eval_teams(request: Request):
+        """Every team, for the control page. The id is the key hash, shortened.
+
+        A team's key is stored hashed and is never recoverable, so this lists
+        what a control plane can act on: policy, rate limit, budget, spend.
+        """
+        if not hooks_on():
+            return error(404, "Not found", "not_found")
+        store = await get_store(request)
+        rows = await store.list_teams()
+        return {"teams": [{**row, "id": row["id"][:12]} for row in rows]}
+
+    @app.post("/api/eval/teams/{team_id}/budget")
+    async def eval_team_budget(team_id: str, request: Request):
+        if not hooks_on():
+            return error(404, "Not found", "not_found")
+        try:
+            payload = await request.json()
+            budget = float(payload["budget_inr"])
+        except (ValueError, KeyError, TypeError):
+            return error(400, "budget_inr must be a number", "invalid_request")
+        if budget < 0:
+            return error(400, "budget_inr cannot be negative", "invalid_request")
+        store = await get_store(request)
+        rows = await store.list_teams()
+        matches = [row for row in rows if row["id"].startswith(team_id)]
+        if not matches:
+            return error(404, "Unknown team", "not_found")
+        if len(matches) > 1:
+            return error(409, "That prefix matches more than one team", "ambiguous_team")
+        updated = await store.set_team_budget(matches[0]["id"], budget)
+        return {"id": team_id, "budget_inr": updated["budget_inr"]}
 
     @app.get("/api/eval/providers")
     def eval_providers():

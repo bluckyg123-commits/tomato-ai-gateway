@@ -36,6 +36,9 @@ PUBLIC_READS = frozenset({
     ("GET", "/api/eval/dashboard"),
     ("GET", "/api/eval/traces/summary"),
     ("GET", "/api/eval/providers"),
+    # the control page is inert HTML: no data, no key, nothing to leak. Every
+    # call it makes goes to a gated route, so opening it grants nothing.
+    ("GET", "/api/eval/control"),
 })
 
 

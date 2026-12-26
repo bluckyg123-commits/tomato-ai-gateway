@@ -68,7 +68,7 @@ in-process.
 python3 -m venv .v && . .v/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # then set GROQ_API_KEY and GEMINI_API_KEY
-python -m pytest -q             # 123 passed, 12 skipped
+python -m pytest -q             # 129 passed, 12 skipped
 python -m uvicorn app.main:app --port 8000
 ```
 
@@ -87,7 +87,7 @@ claim. [SUBMISSION.md](SUBMISSION.md) is the short write-up.
 
 Proven, with the evidence named:
 
-- **135 tests pass** with a real Postgres 16 and a real Redis; 123 pass and 12 skip
+- **141 tests pass** with a real Postgres 16 and a real Redis; 129 pass and 12 skip
   with neither. Every provider call in the suite goes through a stub, so the
   tests prove the gateway's behaviour, not a model's.
 - **A real Gemini call works**: HTTP 200, model `gemini-3.5-flash-lite`, 0.6 s,
@@ -219,7 +219,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 135 passed
+# expect: 141 passed
 ```
 
 ## Docker
@@ -235,9 +235,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 123 pass with no Postgres and no Redis.
+- 129 pass with no Postgres and no Redis.
 - 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (135 pass in total). The Postgres-only trace path is covered by two
+  otherwise (141 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
@@ -274,6 +274,21 @@ one embedding call per request. When on:
 
 Storage is pgvector with cosine distance, an exact scan for now: an ivfflat
 index needs data to tune its lists against.
+
+## Control plane
+`GET /api/eval/control` is the other half of the dashboard: a page that does what
+observability cannot. It creates a team and shows its key exactly once (the key
+is stored hashed, so no page can show it again), lists teams with policy, rate
+limit, budget and spend and lets the budget be changed, lists and registers
+prompt versions, and starts an eval and shows its status as it moves from
+queued to running to done or failed.
+
+It is a page, not a second security model. The page itself is inert HTML with no
+data in it, so opening it grants nothing; every action is the same request a curl
+would make, carrying the admin key the operator types in, and a missing or wrong
+key is the server's 401 shown as it comes back. Two read-only endpoints back it,
+`GET /api/eval/teams` and `POST /api/eval/teams/{id}/budget`, both behind the
+admin gate like every other write.
 
 ## Dashboard
 `GET /api/eval/dashboard` is one HTML page, no framework and no build step, that

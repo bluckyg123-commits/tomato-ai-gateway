@@ -102,6 +102,22 @@ class MemoryStore:
         }
         self._locks[key_hash] = asyncio.Lock()
 
+    async def list_teams(self) -> list[dict]:
+        rows = []
+        for key_hash, entry in self._teams.items():
+            cfg = entry["cfg"]
+            rows.append({"id": key_hash, "rpm": cfg.get("rpm"), "budget_inr": cfg.get("budget_inr"),
+                         "policy": cfg.get("policy"), "spent_inr": round(entry.get("spent_inr", 0.0), 4),
+                         "spent_tokens": entry.get("spent_tokens", 0)})
+        return sorted(rows, key=lambda row: row["id"])
+
+    async def set_team_budget(self, key_hash: str, budget_inr: float) -> dict | None:
+        entry = self._teams.get(key_hash)
+        if entry is None:
+            return None
+        entry["cfg"]["budget_inr"] = float(budget_inr)
+        return {"id": key_hash, "budget_inr": entry["cfg"]["budget_inr"]}
+
     async def team(self, key_hash: str) -> dict | None:
         found = self._teams.get(key_hash)
         return dict(found["cfg"]) if found else None
@@ -236,6 +252,19 @@ class PostgresStore:
             list(cfg.get("blocked_topics") or []),
             cfg["policy"],
         )
+
+    async def list_teams(self) -> list[dict]:
+        rows = await self.pool.fetch(
+            "SELECT key_hash, rpm, budget_inr, policy, spent_inr, spent_tokens FROM teams ORDER BY key_hash")
+        return [{"id": row["key_hash"], "rpm": row["rpm"], "budget_inr": float(row["budget_inr"]),
+                 "policy": row["policy"], "spent_inr": round(float(row["spent_inr"] or 0), 4),
+                 "spent_tokens": int(row["spent_tokens"] or 0)} for row in rows]
+
+    async def set_team_budget(self, key_hash: str, budget_inr: float) -> dict | None:
+        row = await self.pool.fetchrow(
+            "UPDATE teams SET budget_inr = $2 WHERE key_hash = $1 RETURNING key_hash, budget_inr",
+            key_hash, float(budget_inr))
+        return {"id": row["key_hash"], "budget_inr": float(row["budget_inr"])} if row else None
 
     async def team(self, key_hash: str) -> dict | None:
         row = await self.pool.fetchrow(
