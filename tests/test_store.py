@@ -23,7 +23,7 @@ REDIS = os.getenv("TEST_REDIS_URL")
 
 from app import providers as pv  # noqa: E402
 from app.main import create_app  # noqa: E402
-from app.store import PostgresStore  # noqa: E402
+from app.store import SCHEMA, PostgresStore  # noqa: E402
 
 needs_pg = pytest.mark.skipif(not PG, reason="TEST_PG_DSN not set")
 needs_redis = pytest.mark.skipif(not (PG and REDIS), reason="TEST_PG_DSN and TEST_REDIS_URL not set")
@@ -267,3 +267,70 @@ def test_a_pooled_dsn_turns_off_the_statement_cache():
     assert pool_kwargs("postgresql://u:p@ep-cool-1-pooler.ap-southeast-1.aws.neon.tech/db") == {"statement_cache_size": 0}
     assert pool_kwargs("postgresql://u:p@db.example.com/db") == {}
     assert pool_kwargs("postgresql://u:p@db.example.com/db?sslmode=require") == {}
+
+
+@pytest.mark.skipif(not PG, reason="TEST_PG_DSN not set")
+def test_traces_land_in_postgres_when_there_is_no_redis():
+    """Postgres-only is the free deploy: the dashboard must still work, and
+    survive a restart."""
+    import asyncpg
+
+    async def run():
+        pool = await asyncpg.create_pool(PG, min_size=1, max_size=2)
+        try:
+            await pool.execute("DROP TABLE IF EXISTS traces")
+            store = PostgresStore(PG, None)      # no Redis at all
+            store.pool = pool
+            await pool.execute(SCHEMA)
+            record = {"id": "t1", "ts": "2026-12-26T15:00:00+00:00", "team": "abcd1234",
+                      "route": "/v1/chat/completions", "model": "auto", "provider": "groq",
+                      "stream": False, "fallbacks": "", "cache": "miss", "synthetic": True,
+                      "status": 200, "ms": 12.5, "tokens": 20, "inr": 0.01, "error": ""}
+            await store.trace(record)
+            rows = await store.recent_traces(10)
+            assert len(rows) == 1
+            assert rows[0]["provider"] == "groq"
+            assert rows[0]["tokens"] == 20
+            assert rows[0]["synthetic"] is True
+            assert rows[0]["ts"].startswith("2026-12-26T15:00:00")
+            # a fresh instance, as after a restart, reads the same trace
+            again = PostgresStore(PG, None)
+            again.pool = pool
+            assert [r["id"] for r in await again.recent_traces(10)] == ["t1"]
+            # newest last, oldest first
+            await store.trace({**record, "id": "t2", "ts": "2026-12-26T15:01:00+00:00"})
+            assert [r["id"] for r in await store.recent_traces(10)] == ["t1", "t2"]
+        finally:
+            await pool.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(not PG, reason="TEST_PG_DSN not set")
+def test_the_dashboard_reads_postgres_traces():
+    """The summary function has no idea where the traces came from."""
+    import asyncpg
+
+    from app.dashboard import summarise
+
+    async def run():
+        pool = await asyncpg.create_pool(PG, min_size=1, max_size=2)
+        await pool.execute("DROP TABLE IF EXISTS traces")
+        await pool.close()
+        store = PostgresStore(PG, None)      # no Redis at all
+        await store.start()
+        try:
+            for i, (provider, ms, tokens) in enumerate([("groq", 10.0, 5), ("gemini", 30.0, 7), ("groq", 20.0, 6)]):
+                await store.trace({"id": f"d{i}", "ts": f"2026-12-26T15:0{i}:00+00:00", "team": "t1",
+                                   "route": "/v1/chat/completions", "model": "auto", "provider": provider,
+                                   "stream": False, "fallbacks": "", "cache": "miss", "synthetic": False,
+                                   "status": 200, "ms": ms, "tokens": tokens, "inr": 0.0, "error": ""})
+            return summarise(await store.recent_traces(100))
+        finally:
+            await store.close()
+
+    summary = asyncio.run(run())
+    assert summary["window"]["requests"] == 3
+    assert {row["provider"] for row in summary["providers"]} == {"groq", "gemini"}
+    assert summary["window"]["p50_ms"] == 20.0
+    assert [row["provider"] for row in summary["recent"]] == ["groq", "gemini", "groq"]  # newest first

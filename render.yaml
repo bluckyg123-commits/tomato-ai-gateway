@@ -1,5 +1,5 @@
 # Render blueprint for the free stack: one Docker web service, free plan.
-# The database is Neon and the cache is Upstash, both free; see DEPLOY.md.
+# The database is Neon, free; Redis is optional and not needed. See DEPLOY.md.
 # Secrets are marked sync:false, so Render asks for them and never reads them
 # from this file.
 services:
@@ -16,8 +16,9 @@ services:
         value: "true"
       - key: DATABASE_URL
         sync: false
-      - key: REDIS_URL
-        sync: false
+      # REDIS_URL is deliberately absent: without it traces go to Postgres and
+      # the rate limit and breakers are per-process, which is right for one
+      # instance. Set it by hand only if a second instance is ever added.
       - key: ADMIN_KEY
         sync: false
       - key: GROQ_API_KEY

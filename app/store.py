@@ -4,7 +4,8 @@ Two implementations behind one interface:
 
   MemoryStore   process-local, the default, used by the tests and a single worker
   PostgresStore shared across workers: money and tokens live in Postgres, the
-                rate limit and traces live in Redis when REDIS_URL is set
+                rate limit lives in Redis when REDIS_URL is set, and traces live
+                in Redis when it is set and in Postgres when it is not
 
 Both keep the same invariant: a request reserves before it calls a provider and
 settles after it returns, and the sum of live reservations is visible to the
@@ -15,6 +16,7 @@ import asyncio
 import os
 import time
 import uuid
+from datetime import datetime, timezone
 from collections import deque
 
 from .limits import Reservation
@@ -42,6 +44,24 @@ CREATE TABLE IF NOT EXISTS reservations (
     expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS reservations_live ON reservations (key_hash, expires_at);
+CREATE TABLE IF NOT EXISTS traces (
+    id        text PRIMARY KEY,
+    ts        timestamptz NOT NULL,
+    team      text NOT NULL,
+    route     text NOT NULL,
+    model     text,
+    provider  text,
+    stream    boolean,
+    fallbacks text,
+    cache     text,
+    synthetic boolean,
+    status    integer,
+    ms        double precision,
+    tokens    bigint,
+    inr       double precision,
+    error     text
+);
+CREATE INDEX IF NOT EXISTS traces_ts ON traces (ts DESC);
 """
 
 # Sliding window in one round trip: trim, count, admit, expire. Runs inside
@@ -137,6 +157,20 @@ class MemoryStore:
         return list(self._traces)[-limit:]
 
 
+def stamp(value) -> datetime:
+    """A trace timestamp as a datetime, because asyncpg will not take a string.
+
+    Traces arrive with an ISO string from the request path and with a datetime
+    when they are read back from Postgres, so both have to work.
+    """
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return datetime.now(timezone.utc)
+
+
 def pool_kwargs(dsn: str) -> dict:
     """Connection options that depend on who is answering the socket.
 
@@ -161,6 +195,7 @@ class PostgresStore:
         self._start_lock = asyncio.Lock()
         self._hits: dict[str, deque] = {}
         self._rpm_locks: dict[str, asyncio.Lock] = {}
+        self._trace_writes = 0
 
     async def start(self) -> None:
         async with self._start_lock:
@@ -276,23 +311,60 @@ class PostgresStore:
                 await conn.execute("DELETE FROM reservations WHERE expires_at < now() - interval '5 minutes'")
 
     async def trace(self, record: dict) -> None:
-        if self.redis is None:
-            return
+        """A trace goes to Redis when there is one, and to Postgres when there is not.
+
+        Postgres is the better fallback than a process buffer: the dashboard keeps
+        working across a restart, and on a free host that sleeps that is the
+        difference between a dashboard and a blank page.
+        """
         try:
-            await self.redis.xadd(TRACE_STREAM, {k: ("" if v is None else str(v)) for k, v in record.items()},
-                                  maxlen=10000, approximate=True)
+            if self.redis is not None:
+                await self.redis.xadd(TRACE_STREAM, {k: ("" if v is None else str(v)) for k, v in record.items()},
+                                      maxlen=10000, approximate=True)
+                return
+            await self.pool.execute(
+                """INSERT INTO traces (id, ts, team, route, model, provider, stream, fallbacks, cache,
+                                       synthetic, status, ms, tokens, inr, error)
+                   VALUES ($1, $2::timestamptz, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                   ON CONFLICT (id) DO NOTHING""",
+                str(record.get("id") or uuid.uuid4().hex), stamp(record.get("ts")),
+                str(record.get("team") or ""), str(record.get("route") or ""), str(record.get("model") or ""),
+                str(record.get("provider") or ""), bool(record.get("stream")),
+                str(record.get("fallbacks") or ""), str(record.get("cache") or ""),
+                bool(record.get("synthetic")), int(record.get("status") or 0),
+                float(record.get("ms") or 0.0), int(record.get("tokens") or 0),
+                float(record.get("inr") or 0.0), str(record.get("error") or ""),
+            )
+            # Retention without a sweep on every request: one cheap delete every
+            # few hundred traces keeps a long-lived deploy from growing forever.
+            self._trace_writes += 1
+            if self._trace_writes % 200 == 0:
+                await self.pool.execute("DELETE FROM traces WHERE ts < now() - interval '7 days'")
         except Exception:
             pass  # tracing must never break a request
 
     async def recent_traces(self, limit: int = 2000) -> list[dict]:
-        """Newest traces from the stream, oldest first. Empty without Redis."""
-        if self.redis is None:
-            return []
+        """Newest traces, oldest first: from the Redis stream, or from Postgres."""
+        if self.redis is not None:
+            try:
+                entries = await self.redis.xrevrange(TRACE_STREAM, max="+", min="-", count=limit)
+            except Exception:
+                return []
+            return [dict(fields) for _, fields in reversed(entries)]
         try:
-            entries = await self.redis.xrevrange(TRACE_STREAM, max="+", min="-", count=limit)
+            rows = await self.pool.fetch(
+                """SELECT id, ts, team, route, model, provider, stream, fallbacks, cache,
+                          synthetic, status, ms, tokens, inr, error
+                     FROM traces ORDER BY ts DESC LIMIT $1""", limit)
         except Exception:
             return []
-        return [dict(fields) for _, fields in reversed(entries)]
+        out = []
+        for row in reversed(rows):  # oldest first, like the stream
+            record = dict(row)
+            if record.get("ts") is not None:
+                record["ts"] = record["ts"].isoformat()
+            out.append(record)
+        return out
 
     async def stats(self, key_hash: str) -> dict:
         team = await self.pool.fetchrow("SELECT spent_inr, spent_tokens FROM teams WHERE key_hash = $1", key_hash)
