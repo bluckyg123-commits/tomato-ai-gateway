@@ -1,7 +1,9 @@
 # Render blueprint for the free stack: one Docker web service, free plan.
 # The database is Neon, free; Redis is optional and not needed. See DEPLOY.md.
-# Secrets are marked sync:false, so Render asks for them and never reads them
-# from this file.
+#
+# The deploy form asks for exactly three secrets: DATABASE_URL, GROQ_API_KEY and
+# GEMINI_API_KEY. Everything else has a working default here, so nobody has to
+# know a model id or invent an admin password on a phone.
 services:
   - type: web
     name: tomato-gateway
@@ -14,21 +16,66 @@ services:
     envVars:
       - key: EVAL_HOOKS
         value: "true"
+
+      # Secrets: the three things only the operator can supply.
       - key: DATABASE_URL
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
         sync: false
       # REDIS_URL is deliberately absent: without it traces go to Postgres and
       # the rate limit and breakers are per-process, which is right for one
       # instance. Set it by hand only if a second instance is ever added.
+
+      # A random value Render mints once, so the eval surface is never left open
+      # and nobody has to invent a password on a phone. It is in the Render
+      # dashboard under Environment; GET /healthz only reports whether it is set,
+      # never the value.
       - key: ADMIN_KEY
-        sync: false
-      - key: GROQ_API_KEY
-        sync: false
+        generateValue: true
+
+      # Endpoints. Public, not secret, and required: without them a provider is
+      # not usable at all.
+      - key: GROQ_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: GEMINI_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai
+
+      # Model ids, checked against each provider's own docs on 2026-12-26 and
+      # both available on a free key:
+      #   Groq   openai/gpt-oss-120b  (production; openai/gpt-oss-20b is the
+      #          cheaper, faster alternative)
+      #   Gemini gemini-3.8-flash     (free tier; gemini-3.5-flash-lite is the
+      #          cheaper alternative)
+      # An env var still overrides either one, and a wrong id shows up as a
+      # provider 400 rather than a crash.
       - key: GROQ_MODEL
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false
+        value: openai/gpt-oss-120b
       - key: GEMINI_MODEL
-        sync: false
+        value: gemini-3.8-flash
+
+      # Routing weights. Price is INR per 1K tokens, approximated from each
+      # provider's published USD list price: gpt-oss-120b is $0.33/1M input and
+      # $0.71/1M output, gemini-3.8-flash is $0.75/1M input and $3.75/1M output
+      # (through 2026-12-31). So cheapest routes to Groq and best_quality to
+      # Gemini, which is what makes the policies visibly different.
+      - key: GROQ_PRICE
+        value: "0.03"
+      - key: GEMINI_PRICE
+        value: "0.07"
+      - key: GROQ_LATENCY
+        value: "1"
+      - key: GEMINI_LATENCY
+        value: "2"
+      - key: GROQ_QUALITY
+        value: "1"
+      - key: GEMINI_QUALITY
+        value: "2"
+
+      # The semantic cache costs one embedding call per request, so it stays on
+      # the provider with a free tier. gemini-embedding-2 is the model app/cache.py
+      # defaults to, and the width is the pgvector column width.
       - key: SEMANTIC_CACHE
         value: "true"
       - key: EMBED_MODEL

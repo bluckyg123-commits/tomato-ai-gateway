@@ -32,7 +32,8 @@ python3 -m venv .v
 pip install -r requirements.txt
 
 cp .env.example .env
-# edit .env: at minimum set GROQ_API_KEY, GROQ_MODEL, GEMINI_API_KEY, GEMINI_MODEL
+# edit .env: at minimum set GROQ_API_KEY and GEMINI_API_KEY. The model ids and
+# base URLs already have working defaults
 # the app reads .env itself on startup; exported variables override it
 
 python -m pytest -q
@@ -103,7 +104,7 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | variable | what it does |
 | --- | --- |
 | `GROQ_API_KEY`, `GEMINI_API_KEY` | provider credentials. Empty means that provider is skipped |
-| `GROQ_MODEL`, `GEMINI_MODEL` | the model id to send to each provider |
+| `GROQ_MODEL`, `GEMINI_MODEL` | the model id to send to each provider. Defaults to `openai/gpt-oss-120b` and `gemini-3.8-flash`, both callable on a free key |
 | `GROQ_BASE_URL`, `GEMINI_BASE_URL` | provider base URLs, already set in `.env.example` |
 | `GROQ_PRICE`, `GEMINI_PRICE` | INR per 1K tokens, used for budgets and routing |
 | `GROQ_LATENCY`, `GEMINI_LATENCY`, `GROQ_QUALITY`, `GEMINI_QUALITY` | ranking numbers for the `fastest` and `best_quality` policies |

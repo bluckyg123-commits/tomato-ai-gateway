@@ -57,12 +57,17 @@ is needed.
    for the account that owns `bluckyg123-commits/tomato-ai-gateway`. No card.
 2. On the dashboard tap **New**, then **Blueprint**. Pick the
    `tomato-ai-gateway` repo. Render reads `render.yaml` and shows one service.
-3. It asks for the values marked as secrets. Paste:
+3. It asks for exactly three things, and nothing else:
    - `DATABASE_URL`: the Neon string from step 1
-   - `ADMIN_KEY`: any long random string you choose. This is the password for
-     `/api/eval`. Set it, or the eval surface is open to anyone with the URL.
-   - `GROQ_API_KEY`, `GEMINI_API_KEY`: the two provider keys
-   - `GROQ_MODEL`, `GEMINI_MODEL`: the exact model ids those keys may call
+   - `GROQ_API_KEY`: the Groq key
+   - `GEMINI_API_KEY`: the Gemini key
+
+   Everything else already has a working default in `render.yaml`: the two base
+   URLs, the model ids (`openai/gpt-oss-120b` and `gemini-3.8-flash`, both on a
+   free key), the routing weights, the embedding model and width, and
+   `ADMIN_KEY`, which Render generates at random so the eval surface is never
+   left open. Read that value from the dashboard's Environment tab when you need
+   to call `/api/eval` yourself; `/healthz` reports only whether it is set.
 4. Tap **Apply**. The first build takes a few minutes. When it goes live the URL
    is `https://tomato-gateway.onrender.com` (Render adds a suffix if the name is
    taken; the real URL is shown on the service page).
