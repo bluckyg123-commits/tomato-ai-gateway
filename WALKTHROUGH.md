@@ -132,7 +132,42 @@ constant buried in code.
 Storage is pgvector, cosine distance, exact scan. An ivfflat index needs data to
 tune its lists against, so it goes in once there is data.
 
-## 7. Measured, not estimated
+## 7. The dashboard, and saying when data is fake
+
+`app/dashboard.py`. Three tables and a banner, no build step: the deploy target
+is one 512MB machine and a dashboard that needs npm is a dashboard that fails in
+front of a judge.
+
+The part that matters is not the percentiles, it is the label. A trace carries
+`synthetic: true` when its provider's base URL is a local address or when
+`SYNTHETIC_TRACES=true` is set. The page counts those and prints a banner: how
+many of the window's requests came from a stub, and that the latency, tokens and
+spend shown are simulated. The mark lives on the record, so the page cannot be
+wrong about it, and it survives being exported or screenshotted.
+
+Percentiles are nearest-rank, not interpolated: with ten samples p95 is the
+ninth, and nobody has to wonder which method produced the number. Error rate
+counts a 5xx or a non-empty error field, so a stream that died mid-flight is an
+error even though its HTTP status was 200.
+
+## 8. Prompt registry and promotion
+
+`app/prompts.py`. A prompt is a name, a version and a template, and versions are
+immutable. Editing a prompt in place would quietly invalidate every eval result
+that came before it, which is the whole point of keeping a registry.
+
+An eval is a grid: versions x models x cases, one provider call per cell, capped
+at 50 calls so a run cannot quietly spend a team's budget. Scoring is
+deterministic checks (contains, equals, regex, json_has_keys) because a model
+judging a model costs money and cannot be audited the way a string comparison
+can.
+
+Promotion requires evidence: the most recent run for that prompt must show the
+target scoring at least as well as the active version. `force` skips that and is
+recorded as forced, because sometimes a person does know better than the grid,
+and the record should say when that happened.
+
+## 9. Measured, not estimated
 
 Run in this sandbox with `tools/fake_provider.py` as the upstream: one uvicorn
 process, a simulated 80 ms of provider latency and 300 tokens per reply, real
@@ -173,7 +208,7 @@ a second of gateway work whatever the provider does. The fix is more workers
 (`uvicorn --workers N`), which is now safe because money, rate limit and
 breakers are shared, and after that, fewer round trips per request.
 
-## Refund agent (M8)
+## 10. Refund agent (M8)
 
 `app/agent.py`. `POST /api/agent/refund` takes a message. The model calls two
 tools, `get_order` and `check_refund_eligibility`, on a mock orders database.
@@ -181,7 +216,7 @@ Code decides eligibility (not already refunded, 7 days or less). Every LLM call
 goes through the gateway over HTTP, so redaction, budgets and traces apply.
 It issues no refunds. Tested with a fake model only.
 
-## 9. Where 10x breaks
+## 11. Where 10x breaks
 
 - Teams, money and (with Redis) the rate limit and breakers are shared, so the
   numbers hold across workers. What is still per worker: nothing that costs

@@ -36,7 +36,7 @@ cp .env.example .env
 # the app reads .env itself on startup; exported variables override it
 
 python -m pytest -q
-# expect: 43 passed, 8 skipped
+# expect: 59 passed, 8 skipped
 # the 7 skips are the Postgres and Redis tests, which need a real server
 ```
 
@@ -140,7 +140,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 51 passed
+# expect: 67 passed
 ```
 
 ## Docker
@@ -156,7 +156,7 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 43 pass with no Postgres and no Redis.
+- 59 pass with no Postgres and no Redis.
 - 7 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
   otherwise. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
@@ -167,6 +167,62 @@ TEST_REDIS_URL=redis://localhost:6379/0 \
 python -m pytest -q
 ```
 
+## Semantic cache
+Off unless `SEMANTIC_CACHE=true` and `GEMINI_API_KEY` are set, because it costs
+one embedding call per request. When on:
+
+- The lookup happens after admission, so a hit still counts against the rate
+  limit, costs no tokens, and returns `usage` of zero because this request
+  really did cost nothing.
+- The key includes the team hash, the embedding model name, the requested model
+  and the temperature. A model change cannot serve a stale hit.
+- Streams, tool calls and anything above temperature 0.3 are never cached.
+- Every entry expires after `CACHE_TTL_SECONDS` (default an hour), so an answer
+  that was right last week is not served today. Expired rows are skipped by the
+  query and swept from the table.
+- A cache that cannot answer is a miss, never an error.
+- The response says `X-Tomato-Cache: hit` or `miss`.
+
+Storage is pgvector with cosine distance, an exact scan for now: an ivfflat
+index needs data to tune its lists against.
+
+## Dashboard
+`GET /api/eval/dashboard` is a page that refreshes every 5 seconds and shows:
+
+- the window totals: requests, error rate, p50, p95, spend in INR
+- per team: requests, error rate, p50, p95, spend, tokens
+- per provider: requests, error rate, p50, p95, tokens
+- the last 50 requests one row each: time, route, provider, model, tokens, INR,
+  latency, cache hit or miss, which provider was the fallback, and the error
+- a banner across the top when any request in the window came from a stub
+  provider, saying how many, because a simulated latency must never be shown as
+  a real provider's
+
+A request is marked synthetic when its provider's base URL is a local address,
+or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
+the page cannot be wrong about it.
+
+## Prompt registry and evals
+All behind `/api/eval` and `EVAL_HOOKS`, with the team's bearer key:
+
+- `POST /api/eval/prompts` registers a version. Versions are immutable; editing a
+  prompt means a new version, which is what makes an old result mean anything.
+- `GET /api/eval/prompts` lists names, versions and which version is active.
+- `GET /api/eval/prompts/{name}` returns the active version, or `?version=`.
+- `POST /api/eval/prompts/{name}/evals` runs a grid: versions x models x cases,
+  one provider call per cell, capped at 50 calls per run. Checks are
+  deterministic: `contains`, `equals`, `regex`, `json_has_keys`. No model judges
+  another model here.
+- `POST /api/eval/prompts/{name}/promote` promotes a version only if the most
+  recent run shows it scoring at least as well as the active one. `force` skips
+  that and is recorded as forced.
+
+## Load testing
+`tools/fake_provider.py` is a stand-in provider, not a real one: it simulates
+latency and token counts. `tools/loadtest.py` fires a burst at a running
+gateway. Measured numbers and the caveats that go with them are in
+`WALKTHROUGH.md` section 7.
+
 ## Deploying
 
 `DEPLOY.md` has the runbook for one always-on Fly.io machine, and `fly.toml` is
@@ -176,9 +232,9 @@ not been deployed: that needs an account, and the runbook says so.
 ## Status
 
 - Complete against a stub provider: M1 (unified API, SSE, tool passthrough, team keys), M2 (policies, retry, fallback, breaker, chaos header), M3 (RPM, INR and token budgets, atomic across workers), M5 (redaction, blocked topics, schema repair), M8 (refund agent with tool calls)
-- Complete against a stub provider: M7 (traces in a Redis Stream, and a dashboard at /api/eval/dashboard with p50, p95, error rate and spend per team)
+- Complete against a stub provider: M7 (traces in a Redis Stream, and a dashboard at /api/eval/dashboard with p50, p95, error rate, spend, per-provider figures, a recent-requests table and a visible simulated-data warning)
 - Complete against a stub embedder: M4 (semantic cache, per team, with a configurable threshold and TTL; the Gemini embedder has never run against a real key)
-- Pending: M6 (prompt registry and evals)
+- Complete against a stub provider: M6 (prompt registry with immutable versions, an eval grid across versions and models with deterministic checks, and promotion that requires evidence)
 - Never run against a real Groq or Gemini key. Every provider answer in the
   tests comes from a stub, so "complete" above means "complete against the
   contract", not "verified in production".
@@ -201,6 +257,9 @@ figures in WALKTHROUGH.md were written and run with Claude.
 2026-12-26: tool-based refund agent and two regression fixes written with Claude.
 2026-12-26: dashboard (summary endpoint and page) written with Claude; verified
 by rendering it in a headless browser against real Postgres and Redis traces.
+2026-12-26: dashboard per-provider figures, recent-requests table and the
+simulated-data banner written with Claude, verified by rendering the page in a
+headless browser against real Postgres and Redis traces.
 2026-12-26: semantic cache with a configurable threshold and TTL written with
 Claude, tested against real pgvector, with the embedding call served by the fake
 provider so the cache path could be exercised without a real key.

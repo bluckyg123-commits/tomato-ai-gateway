@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from . import agent
 from . import cache as semantic_cache
 from . import dashboard
+from . import prompts
 from . import providers as pv
 from . import schema as json_schema
 from .guard import blocked, redact
@@ -212,6 +213,7 @@ def create_app(store=None) -> FastAPI:
 
     app.include_router(agent.router)
     app.include_router(dashboard.build_router(get_store))
+    app.include_router(prompts.build_router(get_store))
 
     @app.post("/api/eval/team")
     async def eval_team(request: Request, cfg: Team | None = None):
@@ -274,10 +276,13 @@ def create_app(store=None) -> FastAPI:
             "id": secrets.token_hex(8),
             "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "team": key[:8],
+            "route": "/v1/chat/completions",
             "model": str(body.get("model") or ""),
             "stream": bool(body.get("stream")),
             "provider": "",
             "fallbacks": "",
+            "cache": "",
+            "synthetic": any(pv.is_synthetic(n) for n in pv.usable()),
             "status": 0,
             "ms": 0,
             "tokens": 0,
@@ -300,7 +305,7 @@ def create_app(store=None) -> FastAPI:
                     # The reply was generated once, earlier. This request cost
                     # nothing, and the usage it reports should say so.
                     hit["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-                trace.update(provider="cache", status=200, tokens=0, inr=0.0,
+                trace.update(provider="cache", cache="hit", status=200, tokens=0, inr=0.0,
                              ms=round((time.perf_counter() - started) * 1000, 1))
                 spawn(store.trace(trace))
                 return JSONResponse(hit, 200, headers={"X-Tomato-Cache": "hit", "X-Tomato-Provider": "cache"})
@@ -313,7 +318,9 @@ def create_app(store=None) -> FastAPI:
                     trace.update(status=503, error="providers_unavailable")
                     return error(503, "All providers failed", "providers_unavailable")
                 attempt, head, lines = opened
-                trace.update(provider=attempt.name or "", fallbacks=",".join(attempt.fallbacks), status=200)
+                trace.update(provider=attempt.name or "", fallbacks=",".join(attempt.fallbacks), status=200,
+                             synthetic=pv.is_synthetic(attempt.name or ""),
+                             cache="miss" if use_cache else "")
                 meta = {"X-Tomato-Provider": attempt.name or "", "X-Tomato-Fallbacks": ",".join(attempt.fallbacks)}
                 if json_schema.wanted(body) is not None:
                     # Validating a stream means holding it back, which is not a
@@ -352,6 +359,8 @@ def create_app(store=None) -> FastAPI:
             await store.settle(res, tokens=tokens, price_per_1k=price)
             trace.update(provider=attempt.name or "", fallbacks=",".join(attempt.fallbacks),
                          status=attempt.response.status_code, tokens=tokens,
+                         synthetic=pv.is_synthetic(attempt.name or ""),
+                         cache="miss" if use_cache else "",
                          inr=round(charge_for(tokens, attempt.name, store.price_per_1k), 6))
             meta = {"X-Tomato-Provider": attempt.name or "", "X-Tomato-Fallbacks": ",".join(attempt.fallbacks)}
             if spec is not None:

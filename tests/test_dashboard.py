@@ -11,9 +11,11 @@ from app.main import create_app
 from app.store import MemoryStore
 
 
-def trace(team="aa", status=200, ms=100.0, inr=0.01, tokens=10, error=""):
+def trace(team="aa", status=200, ms=100.0, inr=0.01, tokens=10, error="", provider="groq",
+          route="/v1/chat/completions", cache="miss", synthetic="False"):
     return {"ts": datetime.now(timezone.utc).isoformat(), "team": team, "status": status,
-            "ms": ms, "inr": inr, "tokens": tokens, "error": error, "provider": "groq"}
+            "ms": ms, "inr": inr, "tokens": tokens, "error": error, "provider": provider,
+            "route": route, "cache": cache, "synthetic": synthetic}
 
 
 def test_percentile_is_nearest_rank():
@@ -91,3 +93,43 @@ def test_dashboard_is_off_without_the_eval_flag(monkeypatch):
     client = TestClient(create_app(MemoryStore(1.0)))
     assert client.get("/api/eval/dashboard").status_code == 404
     assert client.get("/api/eval/traces/summary").status_code == 404
+
+
+def test_summary_groups_by_provider_and_keeps_recent_rows():
+    traces = [trace(provider="groq", ms=100), trace(provider="gemini", ms=300),
+              trace(provider="gemini", status=500, ms=200, error="boom", synthetic="True")]
+    out = summarise(traces)
+    providers = {row["provider"]: row for row in out["providers"]}
+    assert providers["gemini"]["requests"] == 2
+    assert providers["gemini"]["error_rate"] == 0.5
+    assert providers["groq"]["requests"] == 1
+    assert out["window"]["synthetic"] == 1
+    assert len(out["recent"]) == 3
+    assert {"route", "cache", "synthetic", "provider", "ms"} <= set(out["recent"][0])
+
+
+def test_recent_is_newest_first():
+    old = dict(trace(), ts="2026-12-26T10:00:00+00:00")
+    new = dict(trace(), ts="2026-12-26T11:00:00+00:00")
+    out = summarise([old, new])
+    assert out["recent"][0]["ts"].startswith("2026-12-26T11")
+
+
+def test_a_stub_provider_is_flagged_as_synthetic(monkeypatch):
+    from app import providers as pv
+
+    monkeypatch.delenv("SYNTHETIC_TRACES", raising=False)
+    monkeypatch.setitem(pv.PROVIDERS["groq"], "base_url", "http://127.0.0.1:8090/v1")
+    monkeypatch.setitem(pv.PROVIDERS["gemini"], "base_url", "https://generativelanguage.googleapis.com/v1beta/openai")
+    assert pv.is_synthetic("groq") is True
+    assert pv.is_synthetic("gemini") is False
+    monkeypatch.setenv("SYNTHETIC_TRACES", "true")
+    assert pv.is_synthetic("gemini") is True
+
+
+def test_the_page_carries_the_simulated_data_warning(app):
+    application, _ = app
+    page = TestClient(application).get("/api/eval/dashboard").text
+    assert "Simulated data" in page
+    assert "must not be" in page  # "must not be presented as a real provider's"
+    assert "By provider" in page and "Recent requests" in page
