@@ -157,3 +157,116 @@ def test_the_surface_is_off_without_the_flag(monkeypatch):
     monkeypatch.delenv("EVAL_HOOKS", raising=False)
     client = TestClient(create_app(MemoryStore(1.0)))
     assert client.get("/api/eval/prompts").status_code == 404
+
+
+# --- prompts belong to the team that made them ----------------------------
+
+def other_team(client):
+    r = client.post("/api/eval/team", json={"budget_inr": 500}, headers={"Authorization": ""})
+    return {"Authorization": "Bearer " + r.json()["api_key"]}
+
+
+def test_a_second_team_cannot_see_or_touch_the_first_teams_prompts(app):
+    client, _, _ = app
+    register(client, "v1", "Answer: {input}")
+    b = other_team(client)
+
+    # listing: B sees nothing, A still sees its own
+    assert client.get("/api/eval/prompts", headers=b).json()["prompts"] == []
+    assert [p["name"] for p in client.get("/api/eval/prompts").json()["prompts"]] == ["geo"]
+
+    # reading another team's prompt is a 404, not a peek
+    assert client.get("/api/eval/prompts/geo", headers=b).status_code == 404
+
+    # running an eval against it is a 404
+    r = client.post("/api/eval/prompts/geo/evals", headers=b,
+                    json={"versions": ["v1"], "models": ["groq"], "cases": [
+                        {"input": "x", "check": {"type": "contains", "value": "y"}}]})
+    assert r.status_code == 404
+
+    # promoting it is a 404 too
+    assert client.post("/api/eval/prompts/geo/promote", headers=b, json={"version": "v1"}).status_code == 404
+
+
+def test_two_teams_can_use_the_same_prompt_name_independently(app):
+    client, _, _ = app
+    register(client, "v1", "A says {input}")
+    b = other_team(client)
+    r = client.post("/api/eval/prompts", headers=b, json={"name": "geo", "version": "v1", "template": "B says {input}"})
+    assert r.status_code == 200, r.text
+    assert client.get("/api/eval/prompts/geo").json()["template"] == "A says {input}"
+    assert client.get("/api/eval/prompts/geo", headers=b).json()["template"] == "B says {input}"
+
+
+def test_evidence_for_a_promotion_is_the_team_s_own(app):
+    """A run by team A is not evidence for team B's promotion."""
+    client, _, _ = app
+    register(client, "v1", "Answer: {input}")
+    register(client, "v2", "GOOD answer: {input}")
+    run_eval(client)
+    b = other_team(client)
+    client.post("/api/eval/prompts", headers=b, json={"name": "geo", "version": "v1", "template": "x {input}"})
+    client.post("/api/eval/prompts", headers=b, json={"name": "geo", "version": "v2", "template": "y {input}"})
+    r = client.post("/api/eval/prompts/geo/promote", headers=b, json={"version": "v2"})
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "no_evidence"
+
+
+PG = __import__("os").getenv("TEST_PG_DSN")
+
+
+@pytest.mark.skipif(not PG, reason="TEST_PG_DSN not set")
+def test_team_scoping_holds_in_postgres(monkeypatch):
+    """The SQL filters are the part a memory test cannot prove."""
+    import asyncpg
+
+    from app.prompts import PgRegistry
+
+    async def run():
+        pool = await asyncpg.create_pool(PG, min_size=1, max_size=2)
+        try:
+            await pool.execute("DROP TABLE IF EXISTS prompts")
+            await pool.execute("DROP TABLE IF EXISTS eval_runs")
+            registry = PgRegistry(pool)
+            await registry.start()
+            await registry.put("team-a", {"name": "geo", "version": "v1", "template": "A {input}", "note": None})
+            await registry.put("team-b", {"name": "geo", "version": "v1", "template": "B {input}", "note": None})
+            assert (await registry.get("team-a", "geo"))["template"] == "A {input}"
+            assert (await registry.get("team-b", "geo"))["template"] == "B {input}"
+            assert await registry.get("team-c", "geo") is None
+            assert [p["name"] for p in await registry.names("team-c")] == []
+            await registry.save_run("team-a", {"run_id": "r1", "prompt": "geo", "totals": {}})
+            assert await registry.last_run("team-b", "geo") is None
+            assert (await registry.last_run("team-a", "geo"))["run_id"] == "r1"
+            await registry.set_active("team-b", "geo", "v1")
+            assert (await registry.get("team-a", "geo"))["active"] is True
+            # a table made before scoping is migrated, not left half-working
+            assert await pool.fetchval(
+                "SELECT 1 FROM pg_constraint WHERE conname = 'prompts_team_pkey'") == 1
+        finally:
+            await pool.close()
+
+    asyncio_run(run())
+
+
+def asyncio_run(coro):
+    import asyncio
+    return asyncio.run(coro)
+
+
+def test_eval_cells_carry_latency_and_cost(app):
+    """Every cell has a latency and an INR cost, and the run totals add up."""
+    client, _, _ = app
+    register(client, "v1", "Answer: {input}")
+    run = run_eval(client, versions=("v1",), models=("groq",)).json()
+    price = pv.PROVIDERS["groq"]["price"]
+    assert len(run["cells"]) == 2
+    for cell in run["cells"]:
+        assert cell["latency_ms"] >= 0
+        assert cell["inr"] == pytest.approx(20 / 1000 * price)   # the stub reports 20 tokens
+    assert run["inr"] == pytest.approx(sum(c["inr"] for c in run["cells"]))
+    assert run["latency_ms"] == pytest.approx(sum(c["latency_ms"] for c in run["cells"]), rel=0.01)
+    totals = run["totals"]["v1"]
+    assert totals["inr"] == pytest.approx(run["inr"])
+    assert totals["tokens"] == 40
+    assert totals["latency_ms_avg"] >= 0
