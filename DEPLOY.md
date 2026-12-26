@@ -62,12 +62,19 @@ is needed.
    - `GROQ_API_KEY`: the Groq key
    - `GEMINI_API_KEY`: the Gemini key
 
-   Everything else already has a working default in `render.yaml`: the two base
-   URLs, the model ids (`openai/gpt-oss-120b` and `gemini-3.8-flash`, both on a
-   free key), the routing weights, the embedding model and width, and
-   `ADMIN_KEY`, which Render generates at random so the eval surface is never
-   left open. Read that value from the dashboard's Environment tab when you need
-   to call `/api/eval` yourself; `/healthz` reports only whether it is set.
+   Everything else already has a working default in `render.yaml`: the base URLs,
+   the model ids (`openai/gpt-oss-120b`, `gemini-3.5-flash-lite` as the primary
+   Gemini model, and `gemini-3.6-flash` as `gemini_strong` for model-level
+   failover), the routing weights, the embedding model and width, and `ADMIN_KEY`,
+   which Render generates at random so the eval surface is never left open. Read
+   that value from the dashboard's Environment tab when you need to call
+   `/api/eval` yourself; `/healthz` reports only whether it is set.
+
+   `gemini_strong` is not a fourth secret: it inherits `GEMINI_API_KEY`. It is a
+   second model on the same vendor, and this runbook calls it that. It exists
+   because a real Gemini key returned HTTP 503 "experiencing high demand" for
+   `gemini-3.8-flash` during this build, so a busy model falls through to another
+   one instead of failing the request.
 4. Tap **Apply**. The first build takes a few minutes. When it goes live the URL
    is `https://tomato-gateway.onrender.com` (Render adds a suffix if the name is
    taken; the real URL is shown on the service page).
@@ -144,6 +151,15 @@ Not verified: the container build itself. There is no Docker on the machine that
 wrote this, so `Dockerfile` (python:3.12-slim, `pip install -r requirements.txt`,
 uvicorn) has not been built here. That is the first thing Render will do, and the
 first place to look if the deploy fails before the health check.
+
+Checked by inspection instead: every package in `requirements.txt` is either pure
+Python or publishes a `cp312` manylinux wheel, so the slim image needs no
+compiler. `asyncpg` is the only package with a C extension, and its files include
+`asyncpg-0.32.0-cp312-cp312-manylinux_2_28_x86_64.whl` (and aarch64). The other
+compiled pieces, `pydantic-core` and `rpds-py`, arrive through `fastapi` and
+`jsonschema` and also publish cp312 manylinux wheels. If a future release of any
+of them dropped its wheel, pip would try to compile and fail on an image with no
+gcc; pinning the versions is the fix if that ever happens.
 
 ## What the code assumes, and what it does not
 

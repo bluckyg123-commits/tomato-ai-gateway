@@ -43,6 +43,19 @@ def provider_names() -> tuple[str, ...]:
     return tuple(names)
 
 
+def vendor(name: str) -> str:
+    """Which company a provider belongs to.
+
+    `gemini_strong` is a second model entry on the same Gemini key, not a second
+    vendor, and anything that counts vendors has to say so. A name that is not a
+    built-in prefixed by a built-in is its own vendor.
+    """
+    for builtin in BUILTIN:
+        if name == builtin or name.startswith(builtin + "_"):
+            return builtin
+    return name
+
+
 def load(names: tuple[str, ...] | None = None) -> dict:
     """Read the provider table from the environment.
 
@@ -60,6 +73,13 @@ def load(names: tuple[str, ...] | None = None) -> dict:
                 out[n][k] = float(os.getenv(f"{p}_{k.upper()}", "1"))
             except ValueError:
                 out[n][k] = 1.0
+    # A second model entry on the same vendor inherits that vendor's key, so one
+    # key covers every model from it and nobody has to paste the same secret
+    # twice. An explicit NAME_API_KEY still wins.
+    for name, entry in out.items():
+        parent = vendor(name)
+        if not entry["api_key"] and parent != name and parent in out:
+            entry["api_key"] = out[parent]["api_key"]
     return out
 
 

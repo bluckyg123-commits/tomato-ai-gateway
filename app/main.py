@@ -295,6 +295,12 @@ def create_app(store=None) -> FastAPI:
                 report["redis"].update(reachable=False, error=safe_error(exc))
                 problems.append("redis")
 
+        report["providers"] = {
+            "usable": pv.usable(),
+            # Two model entries on one vendor are one vendor. A count that said
+            # otherwise would be a claim the deploy cannot back up.
+            "vendors": sorted({pv.vendor(n) for n in pv.usable()}),
+        }
         report["traces"] = ("redis" if report["redis"].get("reachable")
                             else "postgres" if report["postgres"].get("reachable") else "memory")
         report["ok"] = not problems

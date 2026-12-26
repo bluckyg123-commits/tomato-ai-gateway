@@ -136,6 +136,15 @@ OPENROUTER_QUALITY=3
 ```
 
 Any OpenAI-compatible endpoint works, because the adapter speaks one dialect.
+
+A name that starts with a built-in, such as `gemini_strong`, is treated as a
+second model entry on that same vendor: it inherits the vendor's API key, so one
+key covers several models, and anything that counts vendors counts one. That is
+model-level failover inside one provider, not a second provider company, and the
+README and `/healthz` say so in those words. A real Gemini key returned HTTP 503
+"experiencing high demand" for `gemini-3.8-flash` during this build, which is
+exactly why the second entry exists: a busy model should fall through to another
+one instead of failing the request.
 A base URL without a model does not create a provider, so a half-finished
 configuration cannot quietly enter the rotation. `groq` and `gemini` are always
 present, and their existing variables are unchanged.
@@ -183,9 +192,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 91 pass with no Postgres and no Redis.
+- 94 pass with no Postgres and no Redis.
 - 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (103 pass in total). The Postgres-only trace path is covered by two
+  otherwise (106 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
