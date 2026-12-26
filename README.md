@@ -361,7 +361,7 @@ instead of hammering a service that is down; the footer says how long ago the
 last good refresh was. A number that changes gets a brief colour flash, and
 `prefers-reduced-motion` turns that off.
 
-![The live dashboard with six real requests: groq served four, gemini served one after a forced groq failure, and one request was answered from the semantic cache with zero tokens; the today block says there is not yet enough data for a projection](docs/dashboard.png)
+![The live dashboard with ten real requests in the window: groq served nine, gemini served one after a forced groq failure, and the today block projects 14 requests to midnight from 10 requests over 17.4 hours](docs/dashboard.png)
 
 A request is marked synthetic when its provider's base URL is a local address,
 or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
