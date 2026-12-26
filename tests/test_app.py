@@ -461,3 +461,41 @@ def test_a_different_response_format_is_not_a_hit():
     r = ask(key, "same words", response_format={"type": "json_object"})
     assert r.headers.get("x-tomato-cache") != "hit"   # a different shape is not the same request
     assert len(STATE["seen"]) >= 2
+
+
+# --- a chat call may opt into a registered prompt -------------------------
+
+def test_a_chat_call_can_use_the_active_prompt_version():
+    key = new_key()
+    h = {"Authorization": f"Bearer {key}"}
+    for version, template in (("v1", "v1 says {input}"), ("v2", "v2 says {input}")):
+        assert c.post("/api/eval/prompts", headers=h,
+                      json={"name": "greet", "version": version, "template": template}).status_code == 200
+    r = c.post("/v1/chat/completions", headers=h,
+               json={"model": "auto", "prompt": "greet", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    assert STATE["seen"][-1]["body"]["messages"][-1]["content"] == "v1 says hi"
+    assert "prompt" not in STATE["seen"][-1]["body"]     # the extra field never reaches a provider
+
+    assert c.post("/api/eval/prompts/greet/promote", headers=h,
+                  json={"version": "v2", "force": True}).status_code == 200
+    c.post("/v1/chat/completions", headers=h,
+           json={"model": "auto", "prompt": "greet", "messages": [{"role": "user", "content": "hi"}]})
+    assert STATE["seen"][-1]["body"]["messages"][-1]["content"] == "v2 says hi"   # promotion took effect
+
+
+def test_an_unknown_prompt_is_a_404_and_no_provider_is_called():
+    key = new_key()
+    before = len(STATE["seen"])
+    r = c.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}"},
+               json={"model": "auto", "prompt": "nope", "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "unknown_prompt"
+    assert len(STATE["seen"]) == before
+
+
+def test_without_the_prompt_field_the_messages_are_untouched():
+    key = new_key()
+    c.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}"},
+           json={"model": "auto", "messages": [{"role": "user", "content": "plain"}]})
+    assert STATE["seen"][-1]["body"]["messages"][-1]["content"] == "plain"

@@ -324,6 +324,28 @@ def create_app(store=None) -> FastAPI:
         except (ValueError, KeyError, TypeError, AttributeError):
             return error(400, "Body must be JSON with a messages array", "invalid_request")
 
+        # An opt-in extra field, not a change to the OpenAI surface: name a
+        # prompt and the active version of it renders the last user turn.
+        prompt_label = ""
+        prompt_name = body.pop("prompt", None)
+        prompt_version = body.pop("prompt_version", None)
+        if prompt_name:
+            if not isinstance(prompt_name, str):
+                return error(400, "prompt must be a prompt name", "invalid_request")
+            registry = await prompts.registry_for(request, store)
+            record = await registry.get(key, prompt_name,
+                                        prompt_version if isinstance(prompt_version, str) else None)
+            if record is None:
+                return error(404, f"Unknown prompt {prompt_name!r}", "unknown_prompt")
+            last = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+            if last is None:
+                return error(400, "A prompt needs a user message to fill {input}", "invalid_request")
+            try:
+                last["content"] = prompts.render(record["template"], last.get("content") or "")
+            except ValueError as exc:
+                return error(400, str(exc), "invalid_request")
+            prompt_label = f"{prompt_name}@{record['version']}"
+
         if blocked(messages, team["blocked_topics"]):
             return error(400, "Request matches a blocked topic", "blocked_topic")
 
@@ -343,6 +365,7 @@ def create_app(store=None) -> FastAPI:
             "team": key[:8],
             "route": "/v1/chat/completions",
             "model": str(body.get("model") or ""),
+            "prompt": prompt_label,
             "stream": bool(body.get("stream")),
             "provider": "",
             "fallbacks": "",

@@ -161,9 +161,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 79 pass with no Postgres and no Redis.
-- 11 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (90 pass in total). The Postgres-only trace path is covered by two
+- 86 pass with no Postgres and no Redis.
+- 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
+  otherwise (98 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
@@ -218,7 +218,11 @@ or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
 the page cannot be wrong about it.
 
 ## Prompt registry and evals
-All behind `/api/eval` and `EVAL_HOOKS`, with the team's bearer key:
+All behind `/api/eval` and `EVAL_HOOKS`, with the team's bearer key. Prompts
+belong to the team that registered them: listing shows only that team's prompts,
+and reading, running an eval against, or promoting another team's prompt is a
+404, not a peek. Two teams can use the same prompt name without colliding, and
+one team's eval run is never evidence for another team's promotion.
 
 - `POST /api/eval/prompts` registers a version. Versions are immutable; editing a
   prompt means a new version, which is what makes an old result mean anything.
@@ -231,6 +235,15 @@ All behind `/api/eval` and `EVAL_HOOKS`, with the team's bearer key:
 - `POST /api/eval/prompts/{name}/promote` promotes a version only if the most
   recent run shows it scoring at least as well as the active one. `force` skips
   that and is recorded as forced.
+- Every cell of a run carries its latency in milliseconds and its cost in INR,
+  and the run and each version total them, so a cheaper version that scores the
+  same is visible instead of being a guess.
+- A chat request may name a prompt: `{"prompt": "geo", "messages": [...]}` renders
+  the active version's template over the last user message, and
+  `"prompt_version": "v2"` picks one. Promoting a version therefore changes what
+  the next chat call gets. It is an extra field the caller opts into; without it
+  the request is exactly OpenAI's. The field is removed before the provider call,
+  and the trace records `name@version`.
 
 ### Admin protection
 Set `ADMIN_KEY` and every `/api/eval` route answers 401 without it. Two ways to
