@@ -288,6 +288,9 @@ def summarise(traces: list[dict], minutes: int = WINDOW_MINUTES) -> dict:
                        spend_inr=hit["spend_inr"], error_rate=hit["error_rate"],
                        p50_ms=hit["p50_ms"], p95_ms=hit["p95_ms"])
         row["share"] = round(row["requests"] / total, 4) if total else 0.0
+    # a cache hit is recorded with the provider "cache"; it is not a provider and
+    # must not appear as one with a share of traffic and no key
+    traffic.pop("cache", None)
     # a trace can name a provider this process no longer has configured
     for leftover in traffic.values():
         leftover["vendor"] = pv.vendor(leftover["provider"])
@@ -739,7 +742,7 @@ PAGE = """<!doctype html>
       return '<div class="prow"><div class="nm">' + esc(p.name) + ' ' + chip + ' ' + sim + '</div>' +
         '<div class="num">' + pct(p.share) + '</div>' +
         '<div class="md">' + esc(p.vendor) + (p.model ? ' \u00b7 ' + esc(p.model) : ' \u00b7 no model set') +
-        ' \u00b7 ' + p.requests + ' requests</div>' +
+        ' \u00b7 ' + p.requests + (p.requests === 1 ? ' request' : ' requests') + '</div>' +
         '<div class="bar"><span style="width:' + Math.min(100, (p.share || 0) * 100).toFixed(1) + '%"></span></div></div>';
     }).join('') || '<div class="muted">no provider in this build</div>';
 

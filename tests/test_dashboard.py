@@ -239,3 +239,16 @@ def test_the_page_carries_the_today_block_and_a_gentle_live_poll(app):
     # the projection is labelled as one wherever it can appear
     assert "projection, not a measurement" in page
     assert "not enough data yet" in page
+
+
+def test_a_cache_hit_is_not_listed_as_a_provider():
+    """A cache hit is traced with provider "cache"; it has no key and no model."""
+    traces = [trace(provider="groq"), trace(provider="cache", cache="hit"), trace(provider="cache", cache="hit")]
+    out = summarise(traces)
+    names = [row["name"] for row in out["providers"]]
+    assert "cache" not in names
+    groq = [row for row in out["providers"] if row["name"] == "groq"][0]
+    assert groq["requests"] == 1
+    # the share is of all traffic, so cache hits leave the rest of the bars short,
+    # which is the honest picture: a third of this window was served from cache
+    assert groq["share"] == pytest.approx(1 / 3, rel=1e-3)
