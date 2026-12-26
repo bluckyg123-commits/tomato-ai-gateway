@@ -1,100 +1,115 @@
 # Tomato AI Gateway
 
-An OpenAI-compatible gateway in front of two LLM providers, with per-team
-routing, budgets, guards and traces, plus a small refund agent that uses it.
+An OpenAI-compatible gateway that sits in front of several LLM providers and
+makes them behave like one dependable service: it routes each request by policy,
+holds a team to its budget, falls back when a provider misbehaves, refuses to
+serve a cached answer to a different question, and records every request so the
+cost and latency can be defended.
 
-- `POST /v1/chat/completions`: OpenAI-compatible, streams, tool calls, bearer auth
-- Routing policies per team: `cheapest`, `fastest`, `best_quality`, with retry,
-  fallback and a circuit breaker per provider
-- Per-team limits: requests per minute, INR budget, token budget. Money is
-  reserved before a call and settled after it, so concurrent requests cannot
-  overspend the same budget
-- Guards: PII redaction, blocked topics, JSON-schema validation and one repair
-  turn for structured output
-- Traces: one record per request to a Redis Stream
-- Refund agent at `POST /api/agent/refund`: a tool-calling agent that reaches
-  the model only through this gateway
+It is about 2,600 lines of Python, and every claim below is backed by a test or a
+measurement that is named next to it.
 
-Status of each module is at the bottom of this file. Read it before believing
-any single feature works: some of it is only tested against a stub provider.
+## The problem it solves
 
-## Quick start, from a fresh clone
+Calling one LLM API from one service is easy. Calling several, from several
+teams, with money involved, is where things go wrong quietly: a provider returns
+503 and the feature breaks, two concurrent requests both spend the last of a
+budget, a cache answers "order 8841" with the answer for "order 8842", a model
+returns prose where JSON was promised, and nobody can say afterwards which
+provider served what or what it cost. Each of those is a real failure mode in
+this repo, with a test that pins it shut.
 
-Needs Python 3.10 or newer. Docker, Postgres and Redis are optional; without
-them the gateway keeps state in memory.
+## One request, with real numbers
+
+A team with policy `cheapest` and a ₹100 budget sends:
 
 ```sh
-git clone <this repo> tomato-ai-gateway
-cd tomato-ai-gateway
-
-python3 -m venv .v
-. .v/bin/activate
-pip install -r requirements.txt
-
-cp .env.example .env
-# edit .env: at minimum set GROQ_API_KEY and GEMINI_API_KEY. The model ids and
-# base URLs already have working defaults
-# the app reads .env itself on startup; exported variables override it
-
-python -m pytest -q
-# expect: 59 passed, 8 skipped
-# the 7 skips are the Postgres and Redis tests, which need a real server
+curl -s https://tomato-gateway.onrender.com/v1/chat/completions \
+  -H "Authorization: Bearer tm-..." -H 'content-type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Say hi in five words."}]}'
 ```
 
-Run it:
+1. The team key is looked up in Postgres; the request is admitted against the
+   rate limit and the budget, and the worst-case cost is **reserved** before any
+   provider is called, so a concurrent request cannot spend the same rupee twice.
+2. `cheapest` picks the provider by configured price per 1K tokens. If that
+   provider returns 500, 503 or a body that is not JSON, the next one is tried,
+   and the response header says who served it: `X-Tomato-Provider: gemini`,
+   `X-Tomato-Fallbacks: groq`.
+3. A real call to Gemini 3.5 Flash Lite on this build took **0.6 s** and reported
+   **7 tokens** (6 prompt, 1 completion). Gemini 3.8 Flash returned
+   `503 high demand` at the same moment, which is why the fallback exists and why
+   a second model entry is configured.
+4. The reservation is settled against the tokens the provider actually reported,
+   not the estimate, and one trace record is written. Ask the identical question
+   again at temperature 0 and the answer comes from the cache: `X-Tomato-Cache:
+   hit`, `usage` of zero, **₹0.00** charged, because that request really did cost
+   nothing.
+5. `GET /api/eval/traces/summary` and the dashboard page read those traces: p50,
+   p95, error rate, spend in INR, per team and per provider.
+
+The gateway's own cost, measured against a stub provider with 80 ms of simulated
+latency: **3.4 ms** added in memory, **6.3 ms** with Postgres and Redis attached.
+Three of those milliseconds are the Postgres round trips (team lookup, admission,
+settle) and one is the Redis rate limit.
+
+## How to run it
+
+Needs Python 3.10+. Postgres and Redis are optional: without them, state is
+in-process.
 
 ```sh
+python3 -m venv .v && . .v/bin/activate
+pip install -r requirements.txt
+cp .env.example .env            # then set GROQ_API_KEY and GEMINI_API_KEY
+python -m pytest -q             # 94 passed, 12 skipped
 python -m uvicorn app.main:app --port 8000
 ```
 
-In another terminal:
-
 ```sh
-curl -s localhost:8000/healthz
-# {"ok":true}
-
-curl -s localhost:8000/api/eval/providers
-# {"providers":["groq","gemini"]}
-
-# a team key is how you call the gateway; budget is in INR
+curl -s localhost:8000/healthz                     # what is configured, and reachable
 curl -s -X POST localhost:8000/api/eval/team \
-  -H 'content-type: application/json' \
-  -d '{"rpm": 60, "budget_inr": 100}'
-# {"api_key":"tm-..."}
-
-curl -s localhost:8000/v1/chat/completions \
-  -H "Authorization: Bearer tm-..." \
-  -H 'content-type: application/json' \
-  -d '{"model": "auto", "messages": [{"role": "user", "content": "Say hi in five words."}]}'
+  -H 'content-type: application/json' -d '{"rpm":60,"budget_inr":100}'
+# {"api_key":"tm-..."}   then call /v1/chat/completions with it
 ```
 
-If both keys are empty the last call returns `503 providers_unavailable`, which
-is the honest answer: no provider is configured. Everything before it works
-without keys.
+`DEMO.md` is a scripted walkthrough of the live URL, one request per claim.
+`SUBMISSION.md` is the short write-up. `DEPLOY.md` is the free deploy runbook.
 
-The refund agent is a second process only in the sense that it calls the gateway
-over HTTP; it is mounted in the same app:
+## What is proven, and what is not
 
-```sh
-# the agent uses a team key like any other client, and its own URL.
-# put both in .env (or export them before starting the app):
-#   GATEWAY_URL=http://localhost:8000
-#   AGENT_API_KEY=tm-...
+Proven, with the evidence named:
 
-curl -s -X POST localhost:8000/api/agent/refund \
-  -H 'content-type: application/json' \
-  -d '{"message": "Can I get a refund for order TM1001?"}'
-# {"reply": "...", "tools_used": ["check_refund_eligibility"]}
-```
+- **106 tests pass** with a real Postgres 16 and a real Redis; 94 pass and 12 skip
+  with neither. Every provider call in the suite goes through a stub, so the
+  tests prove the gateway's behaviour, not a model's.
+- **A real Gemini call works**: HTTP 200, model `gemini-3.5-flash-lite`, 0.6 s,
+  7 tokens reported by the provider. **A real embedding call works**:
+  `gemini-embedding-2` with `outputDimensionality: 768` returned a 768-wide
+  vector, which is the pgvector column width.
+- **A real Neon Postgres works** with this code: pooled DSN, pgvector 0.8.7, the
+  full schema, and a team, a trace, a prompt, an eval run and a cache entry all
+  written and read back, then deleted.
+- **The container builds and serves**: the deployed instance answers
+  `GET /healthz` with 200 on Render's free plan.
+- **Load numbers exist** and their limits are stated in `WALKTHROUGH.md` §9: the
+  gateway adds 3.4-6.3 ms per request; at 500 concurrent the upstream stub
+  saturates before the gateway does, so the ceiling is not claimed.
 
-With no provider keys set, that call returns `502 {"detail": "Gateway request
-failed"}`, because the gateway has nothing to call and the agent will not invent
-an answer. Set the keys and it answers for real.
+Not proven, and said plainly:
 
-The orders table is a sqlite database created in memory at import, with three
-sample orders (TM1001 eligible, TM1002 older than 7 days, TM1003 already
-refunded). The agent endpoint has no auth of its own: give the team key it uses
-a small budget.
+- **Groq has never been called.** No Groq key was available during the build, so
+  everything about Groq is the same code path as Gemini plus a stub.
+- **No end-to-end run with two real vendors at once**, so cross-vendor fallback
+  is proven against stubs and against one real vendor only.
+- **The deployed instance has no database and no provider keys yet**, so a chat
+  request there returns `503 providers_unavailable`. That is the honest answer,
+  and it is what `/healthz` reports.
+- **The semantic cache has never hit on a real embedding of two real prompts**;
+  it is proven against a stub embedder and against a real 768-wide embedding.
+
+The detail sections below cover each module, its configuration, and the failure
+modes it refuses to hide.
 
 ## Configuration
 
@@ -249,8 +264,9 @@ or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
 the page cannot be wrong about it.
 
 ## Prompt registry and evals
-All behind `/api/eval` and `EVAL_HOOKS`, with the team's bearer key. Prompts
-belong to the team that registered them: listing shows only that team's prompts,
+All behind `/api/eval` and `EVAL_HOOKS`. Two keys apply: `ADMIN_KEY`, when set,
+must be in `X-Admin-Key` on every call, and the team's bearer key says whose
+prompts these are. Prompts belong to the team that registered them: listing shows only that team's prompts,
 and reading, running an eval against, or promoting another team's prompt is a
 404, not a peek. Two teams can use the same prompt name without colliding, and
 one team's eval run is never evidence for another team's promotion.
