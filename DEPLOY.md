@@ -41,9 +41,9 @@ On the phone, in a browser:
    Postgres version at its default. Pick the region closest to India that the
    list offers, `AWS ap-southeast-1` (Singapore) if it is there.
 3. When the project opens, find **Connect** (or the connection string panel) and
-   copy the string that starts `postgresql://`. Use the **direct** one, not the
-   one with `-pooler` in the host, unless you have to: the app handles a pooled
-   host too, but direct is the simpler path. Keep the `?sslmode=require`.
+   copy the string that starts `postgresql://`. Either form works: the pooled
+   host with `-pooler` in it is what Neon offers first and it has been verified
+   against this code, and a direct host works too. Keep `?sslmode=require`.
 4. Paste it somewhere you can copy from again. This is `DATABASE_URL`.
 
 The app creates its own tables on first start (`teams`, `reservations`, `traces`,
@@ -114,6 +114,31 @@ curl -s https://tomato-gateway.onrender.com/v1/chat/completions \
 
 If the first request after a quiet period takes a minute, that is the free
 instance waking up, not a bug.
+
+## What has been verified, and what has not
+
+Verified on 2026-12-26 against a real Neon project on the free plan, running the
+app's own code with no Redis:
+
+- The pooled DSN connects with the statement cache off, which is what a
+  transaction-mode pooler needs.
+- Server PostgreSQL 18.7, pgvector 0.8.7, and `CREATE EXTENSION IF NOT EXISTS
+  vector` succeeds.
+- The schema is created: teams, reservations, traces, prompts, eval_runs, and
+  cache_entries with a `vector(768)` column.
+- Round trips: a team, a trace read back through `recent_traces`, a prompt, an
+  eval run, and a 768-wide cache entry that hit on an identical vector and
+  refused a different number signature.
+- A full local run of the gateway against that database with no Redis: `/healthz`
+  reported `traces: postgres`, a chat request completed, an eval cell came back
+  with a latency and an INR cost, and the dashboard summary read the trace out of
+  Postgres. Resident memory 56.8MB.
+- Every verification row was deleted afterwards; the database is empty.
+
+Not verified: the container build itself. There is no Docker on the machine that
+wrote this, so `Dockerfile` (python:3.12-slim, `pip install -r requirements.txt`,
+uvicorn) has not been built here. That is the first thing Render will do, and the
+first place to look if the deploy fails before the health check.
 
 ## What the code assumes, and what it does not
 
