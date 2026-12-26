@@ -10,7 +10,7 @@ cost and latency can be defended.
 <https://tomato-gateway.onrender.com/docs> · health:
 <https://tomato-gateway.onrender.com/healthz>
 
-![The landing page at / on the live deployment: degraded, no provider configured, and the two variables to set named in the row](docs/landing.png)
+![The landing page at / on the live deployment: healthy, three providers configured across two vendors, the semantic cache on, and Postgres not configured so state is in memory](docs/landing.png)
 
 It is about 2,600 lines of Python, and every claim below is backed by a test or a
 measurement that is named next to it.
