@@ -119,6 +119,27 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | `CACHE_MAX_DISTANCE` | cosine distance a hit may have, default `0.08` (about 0.92 similarity) |
 | `CACHE_TTL_SECONDS` | how long an entry may be served, default `3600` |
 
+## Adding a provider
+
+The provider table is configuration, not code. Set three variables and a
+provider exists everywhere: routing, the fallback order, the breaker table, the
+dashboard's per-provider rows, and `/api/eval/providers`.
+
+```sh
+OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
+OPENROUTER_API_KEY=...
+OPENROUTER_MODEL=openrouter/free
+# optional weights, default 1.0 each
+OPENROUTER_PRICE=0.05   # INR per 1K tokens
+OPENROUTER_LATENCY=2
+OPENROUTER_QUALITY=3
+```
+
+Any OpenAI-compatible endpoint works, because the adapter speaks one dialect.
+A base URL without a model does not create a provider, so a half-finished
+configuration cannot quietly enter the rotation. `groq` and `gemini` are always
+present, and their existing variables are unchanged.
+
 ## With Postgres, and optionally Redis
 
 Both are optional, and both change what the gateway can promise:
@@ -162,9 +183,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 86 pass with no Postgres and no Redis.
+- 91 pass with no Postgres and no Redis.
 - 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (98 pass in total). The Postgres-only trace path is covered by two
+  otherwise (103 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 

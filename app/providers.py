@@ -17,9 +17,42 @@ ATTEMPTS_PER_PROVIDER = 2
 BACKOFF_SECONDS = 0.25
 
 
-def load() -> dict:
+# The two providers this gateway was built around. They are always present, so
+# the API surface and the docs stay stable even on a machine with no keys.
+BUILTIN = ("groq", "gemini")
+
+
+def provider_names() -> tuple[str, ...]:
+    """Every provider the environment describes.
+
+    The built-ins first, then any other `<NAME>_BASE_URL` with a matching
+    `<NAME>_MODEL`. A base URL on its own is not enough: it would list a
+    provider that can never serve a request. Requiring the model as well is also
+    what keeps unrelated variables out, since `EMBED_MODEL` on its own cannot
+    invent an "embed" provider.
+    """
+    names = list(BUILTIN)
+    for key in os.environ:
+        if not key.endswith("_BASE_URL"):
+            continue
+        name = key[: -len("_BASE_URL")].lower()
+        if not name or name in names:
+            continue
+        if os.getenv(f"{name.upper()}_MODEL"):
+            names.append(name)
+    return tuple(names)
+
+
+def load(names: tuple[str, ...] | None = None) -> dict:
+    """Read the provider table from the environment.
+
+    Adding a provider is configuration, not code: set NAME_BASE_URL,
+    NAME_API_KEY and NAME_MODEL, and it appears in routing, in the fallback
+    order, in the breaker table and in the dashboard with the default weights
+    below. Existing GROQ_* and GEMINI_* variables keep working unchanged.
+    """
     out = {}
-    for n in ("groq", "gemini"):
+    for n in (names if names is not None else provider_names()):
         p = n.upper()
         out[n] = {k: os.getenv(f"{p}_{k.upper()}", "") for k in ("base_url", "api_key", "model")}
         for k in WEIGHT_KEYS:
