@@ -148,7 +148,7 @@ request. Percentiles are nearest-rank.
 One Render web service on the free plan (512MB, Docker build from this repo),
 with Neon for Postgres and Upstash for Redis. All three are free and none asks
 for a card. Free Render sleeps after 15 minutes without traffic, so a free
-uptime pinger hits `/healthz` every 10 minutes. `DEPLOY.md` is the runbook and
+uptime pinger hits `/healthz` every 10 minutes. [DEPLOY.md](DEPLOY.md) is the runbook and
 `render.yaml` is the blueprint. Fly is gone: it needs a card.
 
 Two consequences worth stating. A sleeping instance loses in-flight streams but

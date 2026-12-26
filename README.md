@@ -6,6 +6,12 @@ holds a team to its budget, falls back when a provider misbehaves, refuses to
 serve a cached answer to a different question, and records every request so the
 cost and latency can be defended.
 
+**Live now:** <https://tomato-gateway.onrender.com/> · API reference:
+<https://tomato-gateway.onrender.com/docs> · health:
+<https://tomato-gateway.onrender.com/healthz>
+
+![The landing page at /, which reports what this instance actually has configured](docs/landing.png)
+
 It is about 2,600 lines of Python, and every claim below is backed by a test or a
 measurement that is named next to it.
 
@@ -73,8 +79,9 @@ curl -s -X POST localhost:8000/api/eval/team \
 # {"api_key":"tm-..."}   then call /v1/chat/completions with it
 ```
 
-`DEMO.md` is a scripted walkthrough of the live URL, one request per claim.
-`SUBMISSION.md` is the short write-up. `DEPLOY.md` is the free deploy runbook.
+[DEMO.md](DEMO.md) is a scripted walkthrough of the live URL, one request per
+claim. [SUBMISSION.md](SUBMISSION.md) is the short write-up.
+[DEPLOY.md](DEPLOY.md) is the free deploy runbook.
 
 ## What is proven, and what is not
 
@@ -92,7 +99,7 @@ Proven, with the evidence named:
   written and read back, then deleted.
 - **The container builds and serves**: the deployed instance answers
   `GET /healthz` with 200 on Render's free plan.
-- **Load numbers exist** and their limits are stated in `WALKTHROUGH.md` §9: the
+- **Load numbers exist** and their limits are stated in [WALKTHROUGH.md](WALKTHROUGH.md) §9: the
   gateway adds 3.4-6.3 ms per request; at 500 concurrent the upstream stub
   saturates before the gateway does, so the ceiling is not claimed.
 
@@ -315,7 +322,7 @@ platform's secret store, never in this file.
 `tools/fake_provider.py` is a stand-in provider, not a real one: it simulates
 latency and token counts. `tools/loadtest.py` fires a burst at a running
 gateway. Measured numbers and the caveats that go with them are in
-`WALKTHROUGH.md` section 7.
+[WALKTHROUGH.md](WALKTHROUGH.md) section 7.
 
 ## Health
 
@@ -336,7 +343,7 @@ request.
 
 ## Deploying
 
-`DEPLOY.md` is the runbook for a free stack: a Render web service (Docker,
+[DEPLOY.md](DEPLOY.md) is the runbook for a free stack: a Render web service (Docker,
 512MB, free plan), Neon for Postgres and Upstash for Redis, plus a free uptime
 pinger so the free instance does not sleep in front of a judge. `render.yaml` is
 the blueprint Render reads. It has not been deployed: that needs accounts, and
@@ -352,6 +359,6 @@ the runbook says so. Cost is zero, which is why Fly is gone: it needs a card.
   tests comes from a stub, so "complete" above means "complete against the
   contract", not "verified in production".
 
-`ARCHITECTURE.md` covers the shape, where state lives, failure handling and the
-decisions worth defending. `WALKTHROUGH.md` covers the questions a reviewer will
+[ARCHITECTURE.md](ARCHITECTURE.md) covers the shape, where state lives, failure handling and the
+decisions worth defending. [WALKTHROUGH.md](WALKTHROUGH.md) covers the questions a reviewer will
 ask, in the order they will ask them.
