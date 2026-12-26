@@ -13,8 +13,9 @@ from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
-from . import providers as pv
 from . import agent
+from . import dashboard
+from . import providers as pv
 from . import schema as json_schema
 from .guard import blocked, redact
 from .limits import Reservation, estimate_cost
@@ -196,6 +197,7 @@ def create_app(store=None) -> FastAPI:
         return store
 
     app.include_router(agent.router)
+    app.include_router(dashboard.build_router(get_store))
 
     @app.post("/api/eval/team")
     async def eval_team(request: Request, cfg: Team | None = None):

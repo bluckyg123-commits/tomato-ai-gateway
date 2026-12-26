@@ -172,7 +172,7 @@ not been deployed: that needs an account, and the runbook says so.
 ## Status
 
 - Complete against a stub provider: M1 (unified API, SSE, tool passthrough, team keys), M2 (policies, retry, fallback, breaker, chaos header), M3 (RPM, INR and token budgets, atomic across workers), M5 (redaction, blocked topics, schema repair), M8 (refund agent with tool calls)
-- Partial: M7 (traces are written to a Redis Stream; no dashboard yet)
+- Complete against a stub provider: M7 (traces in a Redis Stream, and a dashboard at /api/eval/dashboard with p50, p95, error rate and spend per team)
 - Pending: M4 (semantic cache), M6 (prompt registry and evals)
 - Never run against a real Groq or Gemini key. Every provider answer in the
   tests comes from a stub, so "complete" above means "complete against the
@@ -194,3 +194,5 @@ breakers, added with Claude.
 2026-12-26: the load harness (fake provider, load test) and the measured
 figures in WALKTHROUGH.md were written and run with Claude.
 2026-12-26: tool-based refund agent and two regression fixes written with Claude.
+2026-12-26: dashboard (summary endpoint and page) written with Claude; verified
+by rendering it in a headless browser against real Postgres and Redis traces.

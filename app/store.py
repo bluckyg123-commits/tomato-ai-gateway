@@ -133,6 +133,9 @@ class MemoryStore:
     async def traces(self) -> list[dict]:
         return list(self._traces)
 
+    async def recent_traces(self, limit: int = 2000) -> list[dict]:
+        return list(self._traces)[-limit:]
+
 
 class PostgresStore:
     def __init__(self, dsn: str, redis_url: str | None = None, price_per_1k: float = 1.0):
@@ -266,6 +269,16 @@ class PostgresStore:
                                   maxlen=10000, approximate=True)
         except Exception:
             pass  # tracing must never break a request
+
+    async def recent_traces(self, limit: int = 2000) -> list[dict]:
+        """Newest traces from the stream, oldest first. Empty without Redis."""
+        if self.redis is None:
+            return []
+        try:
+            entries = await self.redis.xrevrange(TRACE_STREAM, max="+", min="-", count=limit)
+        except Exception:
+            return []
+        return [dict(fields) for _, fields in reversed(entries)]
 
     async def stats(self, key_hash: str) -> dict:
         team = await self.pool.fetchrow("SELECT spent_inr, spent_tokens FROM teams WHERE key_hash = $1", key_hash)
