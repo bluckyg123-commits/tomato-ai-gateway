@@ -109,10 +109,16 @@ def test_summary_groups_by_provider_and_keeps_recent_rows():
 
 
 def test_recent_is_newest_first():
-    old = dict(trace(), ts="2026-12-26T10:00:00+00:00")
-    new = dict(trace(), ts="2026-12-26T11:00:00+00:00")
-    out = summarise([old, new])
-    assert out["recent"][0]["ts"].startswith("2026-12-26T11")
+    # Timestamps are relative to now on purpose. Hardcoded dates fall outside the
+    # one-hour window as the clock moves, which is how this test started failing
+    # on its own an hour after it was written: the code was right and the fixture
+    # was a time bomb.
+    now = datetime.now(timezone.utc)
+    older = dict(trace(), ts=(now - timedelta(minutes=4)).isoformat())
+    newer = dict(trace(), ts=(now - timedelta(minutes=1)).isoformat())
+    out = summarise([older, newer])
+    assert len(out["recent"]) == 2
+    assert out["recent"][0]["ts"] == newer["ts"]
 
 
 def test_a_stub_provider_is_flagged_as_synthetic(monkeypatch):
