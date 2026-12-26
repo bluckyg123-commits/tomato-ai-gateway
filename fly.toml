@@ -1,0 +1,31 @@
+# Fly.io config for one always-on machine.
+# Size is the 512MB shared-cpu-1x instance; see DEPLOY.md for the commands.
+# Keep auto_stop off: the requirement is a URL that stays up until 31 Jan.
+app = "tomato-gateway"
+primary_region = "bom"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  PORT = "8080"
+  EVAL_HOOKS = "true"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

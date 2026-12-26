@@ -1,0 +1,22 @@
+# secrets and local config
+.env
+.env.*
+!.env.example
+
+# virtual environments
+.v/
+.venv/
+venv/
+env/
+
+# python and test noise
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# local databases and tool output
+*.db
+*.sqlite3
+.DS_Store
