@@ -65,7 +65,11 @@ def test_it_says_plainly_when_no_provider_is_configured(client, monkeypatch):
     r = client.get("/")
     assert r.status_code == 200
     assert "none configured" in r.text
-    assert "503 providers_unavailable" in r.text
+    # it names the variables to set instead of describing the error a visitor
+    # would get, and the badge does not claim health it cannot back up
+    assert "GROQ_API_KEY" in r.text and "GEMINI_API_KEY" in r.text
+    assert "degraded" in r.text
+    assert "healthy" not in r.text
 
 
 def test_it_stays_up_and_explains_a_broken_dependency(monkeypatch):
@@ -84,7 +88,8 @@ def test_the_admin_key_is_reported_never_rendered(monkeypatch):
     r = TestClient(create_app(MemoryStore(1.0))).get("/")
     assert "set" in r.text
     assert "super-secret-admin-key" not in r.text
-    assert "admin_key" in r.text                # the dashboard link says how to use it
+    # the dashboard is read-only and open, so the page says what the key is for
+    assert "ADMIN_KEY" in r.text
 
 
 def test_the_machine_readable_route_is_unchanged(client):

@@ -57,23 +57,44 @@ def test_without_a_key_everything_is_open(client, monkeypatch):
     assert client.post("/api/eval/team", json={"budget_inr": 10}).status_code == 200
 
 
-def test_with_a_key_the_eval_surface_is_closed(client, monkeypatch):
+def test_a_stranger_can_look_but_not_touch(client, monkeypatch):
+    """Read-only visibility for a visitor; every write stays behind the key."""
     monkeypatch.setenv("ADMIN_KEY", KEY)
-    for path in ("/api/eval/traces/summary", "/api/eval/providers", "/api/eval/dashboard",
-                 "/api/eval/prompts"):
+    for path in ("/api/eval/dashboard", "/api/eval/traces/summary", "/api/eval/providers"):
         r = client.get(path)
+        assert r.status_code == 200, path
+    # everything that creates, runs or changes something is still refused
+    for method, path, body in (
+        ("post", "/api/eval/team", {"budget_inr": 10}),
+        ("post", "/api/eval/prompts", {"name": "p", "version": 1}),
+        ("post", "/api/eval/prompts/p/evals", {"versions": [1]}),
+        ("post", "/api/eval/prompts/p/promote", {"version": 1}),
+    ):
+        r = getattr(client, method)(path, json=body)
         assert r.status_code == 401, path
         assert r.json()["error"]["code"] == "admin_key_required"
-    assert client.post("/api/eval/team", json={"budget_inr": 10}).status_code == 401
+    # a team's own prompts are not public either: that is private data, not a
+    # view of how the gateway is behaving
+    assert client.get("/api/eval/prompts").status_code == 401
+
+
+def test_the_exemption_is_by_method_and_path_not_a_prefix(client, monkeypatch):
+    monkeypatch.setenv("ADMIN_KEY", KEY)
+    # the public path, wrong method
+    assert client.post("/api/eval/dashboard").status_code == 401
+    # a path that merely starts with a public one
+    assert client.get("/api/eval/traces/summary/extra").status_code == 401
 
 
 def test_a_wrong_key_is_refused_and_the_right_one_is_not(client, monkeypatch):
     monkeypatch.setenv("ADMIN_KEY", KEY)
-    assert client.get("/api/eval/providers", headers={"X-Admin-Key": "nope"}).status_code == 401
-    assert client.get("/api/eval/providers", headers={"X-Admin-Key": KEY}).status_code == 200
+    assert client.post("/api/eval/team", json={"budget_inr": 10},
+                       headers={"X-Admin-Key": "nope"}).status_code == 401
+    assert client.post("/api/eval/team", json={"budget_inr": 10},
+                       headers={"X-Admin-Key": KEY}).status_code == 200
     # a browser navigation cannot send a header, so the page may pass it in the query
-    assert client.get(f"/api/eval/traces/summary?admin_key={KEY}").status_code == 200
-    assert client.get("/api/eval/traces/summary?admin_key=wrong").status_code == 401
+    assert client.post(f"/api/eval/team?admin_key={KEY}", json={"budget_inr": 10}).status_code == 200
+    assert client.post("/api/eval/team?admin_key=wrong", json={"budget_inr": 10}).status_code == 401
 
 
 def test_the_chat_endpoint_is_not_gated(client, monkeypatch):
@@ -87,5 +108,6 @@ def test_the_chat_endpoint_is_not_gated(client, monkeypatch):
 
 def test_the_key_is_compared_exactly(client, monkeypatch):
     monkeypatch.setenv("ADMIN_KEY", KEY)
-    assert client.get("/api/eval/providers", headers={"X-Admin-Key": KEY + " "}).status_code == 401
-    assert client.get("/api/eval/providers", headers={"X-Admin-Key": KEY.upper()}).status_code == 401
+    for wrong in (KEY + " ", KEY.upper(), KEY[:-1]):
+        assert client.post("/api/eval/team", json={"budget_inr": 10},
+                           headers={"X-Admin-Key": wrong}).status_code == 401, wrong

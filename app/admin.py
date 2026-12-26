@@ -1,9 +1,15 @@
 """Admin protection for the eval surface.
 
-One environment variable, `ADMIN_KEY`. When it is set, every `/api/eval` route
-needs it: the `X-Admin-Key` header, or `?admin_key=` for a page a browser opens
-by navigation, which is how the dashboard page is reached and a navigation
-cannot carry a header.
+One environment variable, `ADMIN_KEY`. When it is set, `/api/eval` needs it: the
+`X-Admin-Key` header, or `?admin_key=` for a page a browser opens by navigation,
+which is how the dashboard page is reached and a navigation cannot carry a header.
+
+Three read-only routes are open to anyone: the dashboard page, the trace summary
+it reads, and the provider list. A visitor, a judge included, can look at how the
+gateway is behaving without being handed a key. Everything that creates, runs or
+changes something stays gated: creating a team, registering or promoting a
+prompt, running an eval. The exemption is by method and path, not a prefix, so a
+new route is private until someone adds it here on purpose.
 
 When it is unset, behaviour is what it was before: the eval surface is open.
 That is right for the tests and for a local run, and wrong for anything with a
@@ -23,6 +29,14 @@ from . import env
 HEADER = "x-admin-key"
 QUERY = "admin_key"
 PREFIX = "/api/eval"
+
+# Read-only routes a stranger may open. Method and path, never a prefix: a POST
+# to the same path is still refused, and a route added later is private by default.
+PUBLIC_READS = frozenset({
+    ("GET", "/api/eval/dashboard"),
+    ("GET", "/api/eval/traces/summary"),
+    ("GET", "/api/eval/providers"),
+})
 
 
 def configured() -> str:
@@ -52,7 +66,8 @@ def gate(app) -> None:
 
     @app.middleware("http")
     async def admin_gate(request: Request, call_next):
-        if request.url.path.startswith(PREFIX):
+        path = request.url.path
+        if path.startswith(PREFIX) and (request.method, path) not in PUBLIC_READS:
             refusal = denied(request)
             if refusal is not None:
                 return refusal

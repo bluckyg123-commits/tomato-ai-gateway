@@ -60,7 +60,12 @@ def failed_message(attempt) -> str:
     key; "gemini skipped" means the breaker is open from an earlier failure.
     """
     detail = getattr(attempt, "detail", None) or []
-    return "All providers failed: " + ", ".join(detail) if detail else "All providers failed"
+    if detail:
+        return "All providers failed: " + ", ".join(detail)
+    if not pv.usable():
+        return ("No provider is configured: set GROQ_API_KEY and GEMINI_API_KEY "
+                "(or NAME_API_KEY for any other provider) and retry")
+    return "All providers failed"
 
 
 def error(status: int, msg: str, code: str) -> JSONResponse:
@@ -230,7 +235,8 @@ def landing_page(report: dict) -> str:
     if not usable:
         provider_rows = (
             '<div class="row"><span class="k">providers</span><span class="v bad">'
-            'none configured &mdash; a chat request will answer 503 providers_unavailable</span></div>'
+            'none configured &mdash; set <code>GROQ_API_KEY</code> and <code>GEMINI_API_KEY</code> '
+            'on this service and a chat request will be routed</span></div>'
         )
 
     postgres = report.get("postgres") or {}
@@ -243,10 +249,18 @@ def landing_page(report: dict) -> str:
         return line(name, f"configured but unreachable: {esc(str(entry.get('error') or ''))}", False)
 
     admin = report.get("admin_key") or {}
-    badge = ('<span class="badge good">healthy</span>' if ok
-             else '<span class="badge bad">degraded</span>')
-    dash_note = ("needs <code>?admin_key=</code> because <code>ADMIN_KEY</code> is set"
-                 if admin.get("set") else "open, because ADMIN_KEY is not set")
+    if not ok:
+        badge = '<span class="badge bad">degraded</span>'
+    elif not usable:
+        # Up and answering /healthz, but it cannot serve a chat request: say so
+        # rather than showing a green badge over an empty provider list.
+        badge = '<span class="badge bad">degraded</span>'
+    else:
+        badge = '<span class="badge good">healthy</span>'
+
+    dash_note = ("read-only and open to anyone; writing to the eval surface needs "
+                 "<code>ADMIN_KEY</code>" if admin.get("set")
+                 else "read-only and open, because ADMIN_KEY is not set")
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -259,7 +273,7 @@ def landing_page(report: dict) -> str:
  p.lead {{ margin: 0 0 24px; opacity: .8; }}
  .badge {{ font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 2px 8px;
            border-radius: 999px; border: 1px solid currentColor; margin-left: 8px; }}
- .good {{ color: #1a7f37; }} .bad {{ color: #b3261e; }}
+ .good {{ color: #1a7f37; }} .bad {{ color: #b3261e; }} .warn {{ color: #8a6100; }}
  .card {{ border: 1px solid rgba(128,128,128,.35); border-radius: 10px; padding: 14px 18px; margin: 0 0 20px; }}
  .row {{ display: flex; gap: 12px; padding: 3px 0; }}
  .k {{ min-width: 110px; opacity: .65; }}
@@ -374,8 +388,8 @@ def create_app(store=None) -> FastAPI:
             "redis": {"configured": bool(redis_url)},
             "admin_key": {"set": bool(env.read("ADMIN_KEY"))},
             "eval_hooks": hooks_on(),
-            "semantic_cache": {"configured": bool((os.getenv("SEMANTIC_CACHE") == "true"
-                                                   and (os.getenv("GEMINI_API_KEY") or "").strip()))},
+            "semantic_cache": {"configured": bool(env.flag("SEMANTIC_CACHE")
+                                                   and env.read("GEMINI_API_KEY"))},
             "embed_model": os.getenv("EMBED_MODEL") or semantic_cache.DEFAULT_EMBED_MODEL,
         }
         problems = []
@@ -405,6 +419,8 @@ def create_app(store=None) -> FastAPI:
             # Two model entries on one vendor are one vendor. A count that said
             # otherwise would be a claim the deploy cannot back up.
             "vendors": sorted({pv.vendor(n) for n in pv.usable()}),
+            # The one-line answer to "can this deployment serve a chat request?"
+            "configured": bool(pv.usable()),
         }
         report["traces"] = ("redis" if report["redis"].get("reachable")
                             else "postgres" if report["postgres"].get("reachable") else "memory")

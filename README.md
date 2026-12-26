@@ -68,7 +68,7 @@ in-process.
 python3 -m venv .v && . .v/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # then set GROQ_API_KEY and GEMINI_API_KEY
-python -m pytest -q             # 111 passed, 12 skipped
+python -m pytest -q             # 112 passed, 12 skipped
 python -m uvicorn app.main:app --port 8000
 ```
 
@@ -87,7 +87,7 @@ claim. [SUBMISSION.md](SUBMISSION.md) is the short write-up.
 
 Proven, with the evidence named:
 
-- **123 tests pass** with a real Postgres 16 and a real Redis; 111 pass and 12 skip
+- **124 tests pass** with a real Postgres 16 and a real Redis; 112 pass and 12 skip
   with neither. Every provider call in the suite goes through a stub, so the
   tests prove the gateway's behaviour, not a model's.
 - **A real Gemini call works**: HTTP 200, model `gemini-3.5-flash-lite`, 0.6 s,
@@ -131,7 +131,7 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | `GROQ_PRICE`, `GEMINI_PRICE` | INR per 1K tokens, used for budgets and routing |
 | `GROQ_LATENCY`, `GEMINI_LATENCY`, `GROQ_QUALITY`, `GEMINI_QUALITY` | ranking numbers for the `fastest` and `best_quality` policies |
 | `EVAL_HOOKS` | `true` enables the whole `/api/eval` surface |
-| `ADMIN_KEY` | when set, every `/api/eval` route needs it: header `X-Admin-Key`, or `?admin_key=` for a browser page. Unset leaves the surface open, which is fine locally and wrong on a public URL |
+| `ADMIN_KEY` | when set, writing to `/api/eval` needs it: header `X-Admin-Key`, or `?admin_key=` for a browser page. Reading does not: the dashboard, the trace summary and the provider list are open to anyone. Unset leaves the whole surface open, which is fine locally and wrong on a public URL |
 | `DATABASE_URL` | Postgres DSN. Empty means in-memory state, one worker only |
 | `REDIS_URL` | Redis URL. Empty means per-worker rate limit and breakers, and no trace stream |
 | `GATEWAY_URL`, `AGENT_API_KEY` | how the refund agent reaches the gateway |
@@ -147,6 +147,12 @@ put a header value containing a newline on the wire, so every request dies insid
 the process and the caller gets a 503 that blames the provider. A provider is
 counted as usable only when it has a base URL, a model and a key; a local stub is
 exempt, which is what the tests and a no-keys demo run against.
+
+With no provider key set the service still starts and `/healthz` still answers
+200, but its provider list is empty (`"usable": []`), the landing page says
+**degraded** rather than healthy, and a chat request answers 503 naming the two
+variables to set. That state is deliberate and recoverable, not a crash: it is
+what a fresh deployment looks like before anyone has pasted a key.
 
 When every provider fails, the 503 says which ones and with what status:
 `All providers failed: gemini 400, groq 401`. Names and statuses only, never a
@@ -212,7 +218,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 123 passed
+# expect: 124 passed
 ```
 
 ## Docker
@@ -228,9 +234,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 111 pass with no Postgres and no Redis.
+- 112 pass with no Postgres and no Redis.
 - 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (123 pass in total). The Postgres-only trace path is covered by two
+  otherwise (124 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 

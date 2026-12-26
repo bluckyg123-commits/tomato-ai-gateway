@@ -67,8 +67,12 @@ is needed.
    Gemini model, and `gemini-3.6-flash` as `gemini_strong` for model-level
    failover), the routing weights, the embedding model and width, and `ADMIN_KEY`,
    which Render generates at random so the eval surface is never left open. Read
-   that value from the dashboard's Environment tab when you need to call
-   `/api/eval` yourself; `/healthz` reports only whether it is set.
+   that value from the dashboard's Environment tab when you need to write to
+   `/api/eval` yourself; `/healthz` reports only whether it is set. Reading is
+   open: `/api/eval/dashboard`, `/api/eval/traces/summary` and
+   `/api/eval/providers` answer without a key, so a visitor can see the live
+   dashboard. Creating a team, registering or promoting a prompt and running an
+   eval all still need the key.
 
    `gemini_strong` is not a fourth secret: it inherits `GEMINI_API_KEY`. It is a
    second model on the same vendor, and this runbook calls it that. It exists
@@ -78,6 +82,17 @@ is needed.
 4. Tap **Apply**. The first build takes a few minutes. When it goes live the URL
    is `https://tomato-gateway.onrender.com` (Render adds a suffix if the name is
    taken; the real URL is shown on the service page).
+
+   **The two provider keys decide whether the service can answer a chat
+   request.** They must be set on the service itself, not only in the blueprint
+   form: if `GROQ_API_KEY` and `GEMINI_API_KEY` are missing or blank, the
+   service still starts and `/healthz` still answers 200, but its provider list
+   is empty (`"usable": []`, `"vendors": []`), the landing page says
+   **degraded**, and every chat request returns 503 naming the variables to set.
+   That is how one deployment spent an evening: providers listed as usable
+   because a base URL and a model id were present, with no key behind any of
+   them. A provider now counts as usable only with a base URL, a model **and** a
+   key.
 
 `REDIS_URL` is not in the blueprint on purpose. Leave it unset and the rate
 limit and circuit breakers are per-process, which is correct for one instance,
@@ -110,9 +125,8 @@ arriving, that is why, and one tap on **Enable workflow** brings them back.
 curl -s https://tomato-gateway.onrender.com/healthz
 # {"ok":true}
 
-curl -s https://tomato-gateway.onrender.com/api/eval/providers \
-  -H "X-Admin-Key: $ADMIN_KEY"
-# {"providers":["groq","gemini"]}
+curl -s https://tomato-gateway.onrender.com/api/eval/providers
+# {"providers":["groq","gemini","gemini_strong"]}   read-only, no key needed
 
 curl -s -X POST https://tomato-gateway.onrender.com/api/eval/team \
   -H "X-Admin-Key: $ADMIN_KEY" -H 'content-type: application/json' \
