@@ -13,6 +13,7 @@ from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from . import admin
 from . import agent
 from . import cache as semantic_cache
 from . import dashboard
@@ -214,6 +215,7 @@ def create_app(store=None) -> FastAPI:
                 app.state.cache, app.state.embedder = cache, embedder
         return store
 
+    admin.gate(app)  # /api/eval needs ADMIN_KEY when it is set; everything else is untouched
     app.include_router(agent.router)
     app.include_router(dashboard.build_router(get_store))
     app.include_router(prompts.build_router(get_store))

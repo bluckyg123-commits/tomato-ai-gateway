@@ -107,7 +107,8 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | `GROQ_BASE_URL`, `GEMINI_BASE_URL` | provider base URLs, already set in `.env.example` |
 | `GROQ_PRICE`, `GEMINI_PRICE` | INR per 1K tokens, used for budgets and routing |
 | `GROQ_LATENCY`, `GEMINI_LATENCY`, `GROQ_QUALITY`, `GEMINI_QUALITY` | ranking numbers for the `fastest` and `best_quality` policies |
-| `EVAL_HOOKS` | `true` enables `/api/eval/team` and `/api/eval/providers` |
+| `EVAL_HOOKS` | `true` enables the whole `/api/eval` surface |
+| `ADMIN_KEY` | when set, every `/api/eval` route needs it: header `X-Admin-Key`, or `?admin_key=` for a browser page. Unset leaves the surface open, which is fine locally and wrong on a public URL |
 | `DATABASE_URL` | Postgres DSN. Empty means in-memory state, one worker only |
 | `REDIS_URL` | Redis URL. Empty means per-worker rate limit and breakers, and no trace stream |
 | `GATEWAY_URL`, `AGENT_API_KEY` | how the refund agent reaches the gateway |
@@ -157,9 +158,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 70 pass with no Postgres and no Redis.
+- 75 pass with no Postgres and no Redis.
 - 8 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (78 pass in total). They use a real Postgres and a real Redis, and the Postgres ones
+  otherwise (83 pass in total). They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
 ```sh
@@ -226,6 +227,25 @@ All behind `/api/eval` and `EVAL_HOOKS`, with the team's bearer key:
 - `POST /api/eval/prompts/{name}/promote` promotes a version only if the most
   recent run shows it scoring at least as well as the active one. `force` skips
   that and is recorded as forced.
+
+### Admin protection
+Set `ADMIN_KEY` and every `/api/eval` route answers 401 without it. Two ways to
+send it, because a browser cannot put a header on a navigation:
+
+```sh
+curl -s https://tomato-gateway.onrender.com/api/eval/providers -H "X-Admin-Key: $ADMIN_KEY"
+# or open the page with the key in the query string
+# https://tomato-gateway.onrender.com/api/eval/dashboard?admin_key=$ADMIN_KEY
+```
+
+`/v1/chat/completions` is never gated: callers use their own team key. The
+comparison is constant-time and exact, so a key with a stray space is a
+different key.
+
+Demo value, published on purpose and not a secret: `demo-admin-key-4f9c2b7e1a`.
+Use it to try the surface on a local run. On a public URL, set your own with
+`python -c "import secrets; print(secrets.token_urlsafe(32))"` and keep it in the
+platform's secret store, never in this file.
 
 ## Load testing
 `tools/fake_provider.py` is a stand-in provider, not a real one: it simulates

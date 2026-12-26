@@ -191,9 +191,13 @@ const simChip = r => r ? '<span class="sim">sim</span>' : '';
 const dash = s => (s === '' || s === null || s === undefined) ? '<span class="muted">-</span>' : esc(s);
 function card(label, value) { return `<div class="card"><b>${value}</b><span>${label}</span></div>`; }
 
+const adminKey = new URLSearchParams(location.search).get('admin_key') || '';
+
 async function tick() {
   try {
-    const r = await fetch(new URL('traces/summary', location.href), {cache: 'no-store'});
+    const target = new URL('traces/summary', location.href);
+    if (adminKey) target.searchParams.set('admin_key', adminKey);  // a page cannot send a header
+    const r = await fetch(target, {cache: 'no-store'});
     const d = await r.json();
     const w = d.window;
 
