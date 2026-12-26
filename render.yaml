@@ -1,0 +1,36 @@
+# Render blueprint for the free stack: one Docker web service, free plan.
+# The database is Neon and the cache is Upstash, both free; see DEPLOY.md.
+# Secrets are marked sync:false, so Render asks for them and never reads them
+# from this file.
+services:
+  - type: web
+    name: tomato-gateway
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: EVAL_HOOKS
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: ADMIN_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        sync: false
+      - key: SEMANTIC_CACHE
+        value: "true"
+      - key: EMBED_MODEL
+        value: gemini-embedding-2
+      - key: EMBED_DIM
+        value: "768"

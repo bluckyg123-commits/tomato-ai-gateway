@@ -157,9 +157,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 59 pass with no Postgres and no Redis.
-- 7 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise. They use a real Postgres and a real Redis, and the Postgres ones
+- 64 pass with no Postgres and no Redis.
+- 8 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
+  otherwise (72 pass in total). They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
 ```sh
@@ -226,9 +226,11 @@ gateway. Measured numbers and the caveats that go with them are in
 
 ## Deploying
 
-`DEPLOY.md` has the runbook for one always-on Fly.io machine, and `fly.toml` is
-already sized for it (shared-cpu-1x, 512MB, health check on `/healthz`). It has
-not been deployed: that needs an account, and the runbook says so.
+`DEPLOY.md` is the runbook for a free stack: a Render web service (Docker,
+512MB, free plan), Neon for Postgres and Upstash for Redis, plus a free uptime
+pinger so the free instance does not sleep in front of a judge. `render.yaml` is
+the blueprint Render reads. It has not been deployed: that needs accounts, and
+the runbook says so. Cost is zero, which is why Fly is gone: it needs a card.
 
 ## Status
 

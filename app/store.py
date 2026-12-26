@@ -137,6 +137,19 @@ class MemoryStore:
         return list(self._traces)[-limit:]
 
 
+def pool_kwargs(dsn: str) -> dict:
+    """Connection options that depend on who is answering the socket.
+
+    A managed Postgres reached through a transaction-mode pooler (Neon's
+    `-pooler` host, Supavisor, pgbouncer) can reject the server-side prepared
+    statements asyncpg creates by default: "prepared statement already exists"
+    or "does not exist", intermittently, under load. Turning the statement cache
+    off costs a little speed and makes a pooled URL work. A direct URL keeps the
+    cache, so nothing changes for a normal Postgres.
+    """
+    return {"statement_cache_size": 0} if "-pooler." in dsn else {}
+
+
 class PostgresStore:
     def __init__(self, dsn: str, redis_url: str | None = None, price_per_1k: float = 1.0):
         self.dsn = dsn
@@ -156,7 +169,8 @@ class PostgresStore:
             import asyncpg
 
             pool_max = int(os.getenv("DB_POOL_MAX", "10"))
-            self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=pool_max)
+            self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=pool_max,
+                                               **pool_kwargs(self.dsn))
             async with self.pool.acquire() as conn:
                 await conn.execute(SCHEMA)
             if self.redis_url:

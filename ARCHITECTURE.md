@@ -145,14 +145,21 @@ request. Percentiles are nearest-rank.
 
 ## Deployment
 
-One Fly.io machine, `shared-cpu-1x` 512MB, region `bom`, health check on
-`/healthz`, `auto_stop_machines = false` and `min_machines_running = 1` so it
-never sleeps. `DEPLOY.md` is the runbook; `fly.toml` is already sized for it.
+One Render web service on the free plan (512MB, Docker build from this repo),
+with Neon for Postgres and Upstash for Redis. All three are free and none asks
+for a card. Free Render sleeps after 15 minutes without traffic, so a free
+uptime pinger hits `/healthz` every 10 minutes. `DEPLOY.md` is the runbook and
+`render.yaml` is the blueprint. Fly is gone: it needs a card.
 
-Scaling out is `fly scale count N`, and it is safe because money, rate limit and
-breakers live outside the process. It is also unnecessary: the gateway's own
-work is a few milliseconds per request, so one worker is not the limit until
-hundreds of requests a second.
+Two consequences worth stating. A sleeping instance loses in-flight streams but
+not state: budgets, prompts, rate limits and traces live in Neon and Upstash.
+And the process writes nothing to local disk, so Render's ephemeral filesystem
+costs nothing here.
+
+Scaling out is safe because money, rate limit and breakers live outside the
+process, and it is also unnecessary: the gateway's own work is a few
+milliseconds per request, so one worker is not the limit until hundreds of
+requests a second.
 
 ## Decisions worth defending
 

@@ -253,3 +253,17 @@ def test_breaker_state_is_shared_through_redis():
             await b.redis.aclose()
 
     asyncio.run(run())
+
+
+def test_a_pooled_dsn_turns_off_the_statement_cache():
+    """asyncpg plus a transaction-mode pooler needs the statement cache off.
+
+    Neon's `-pooler` host, Supavisor and pgbouncer all multiplex one server
+    session across clients, and asyncpg's prepared statements then collide:
+    "prepared statement already exists", intermittently, under load.
+    """
+    from app.store import pool_kwargs
+
+    assert pool_kwargs("postgresql://u:p@ep-cool-1-pooler.ap-southeast-1.aws.neon.tech/db") == {"statement_cache_size": 0}
+    assert pool_kwargs("postgresql://u:p@db.example.com/db") == {}
+    assert pool_kwargs("postgresql://u:p@db.example.com/db?sslmode=require") == {}
