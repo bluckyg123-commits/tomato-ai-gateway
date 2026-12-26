@@ -24,6 +24,7 @@ listed here so they can be corrected in one place:
 
 Everything is behind /api/eval and EVAL_HOOKS, like the rest of the eval surface.
 """
+import asyncio
 import json
 import os
 import re
@@ -65,6 +66,10 @@ class EvalRun(BaseModel):
     models: list[str]
     cases: list[Case]
     max_tokens: int = 200
+
+
+class RunRequest(EvalRun):
+    prompt: str
 
 
 def key_hash(authorization: str) -> str:
@@ -146,7 +151,18 @@ class MemoryRegistry:
         self.active[(team, name)] = version
 
     async def save_run(self, team: str, run: dict) -> None:
+        # one record per run id: a run that changes state is updated, not appended
+        for index, row in enumerate(self.runs):
+            if row["run_id"] == run["run_id"] and row.get("team") == team:
+                self.runs[index] = {**run, "team": team}
+                return
         self.runs.append({**run, "team": team})
+
+    async def get_run(self, team: str, run_id: str) -> dict | None:
+        for row in reversed(self.runs):
+            if row["run_id"] == run_id and row.get("team") == team:
+                return row
+        return None
 
     async def last_run(self, team: str, name: str) -> dict | None:
         runs = [r for r in self.runs if r["prompt"] == name and r.get("team") == team]
@@ -248,8 +264,17 @@ class PgRegistry:
 
     async def save_run(self, team: str, run: dict) -> None:
         await self.pool.execute(
-            "INSERT INTO eval_runs (run_id, team, prompt, result) VALUES ($1, $2, $3, $4::jsonb)",
+            "INSERT INTO eval_runs (run_id, team, prompt, result) VALUES ($1, $2, $3, $4::jsonb) "
+            "ON CONFLICT (run_id) DO UPDATE SET result = EXCLUDED.result",
             run["run_id"], team, run["prompt"], json.dumps(run))
+
+    async def get_run(self, team: str, run_id: str) -> dict | None:
+        row = await self.pool.fetchrow(
+            "SELECT result FROM eval_runs WHERE team = $1 AND run_id = $2", team, run_id)
+        if row is None:
+            return None
+        result = row["result"]
+        return json.loads(result) if isinstance(result, str) else result
 
     async def last_run(self, team: str, name: str) -> dict | None:
         row = await self.pool.fetchrow(
@@ -274,6 +299,91 @@ def require_hooks() -> None:
     """The whole surface is demo-only, same switch as the rest of /api/eval."""
     if not env.flag("EVAL_HOOKS"):
         raise HTTPException(404, "Not found")
+
+
+class RunFailed(Exception):
+    """A run that cannot finish. In the request path it is an HTTP error; in the
+    background it is a failed run with a visible reason."""
+
+    def __init__(self, message: str, status: int = 400, code: str = "invalid_request"):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+async def perform_run(registry, store, team_id: str, name: str, payload, authorization: str,
+                      run_id: str) -> dict:
+    """Run every cell of an eval and return the record. Raises RunFailed.
+
+    Used by the synchronous route and by the background runner, so both produce
+    exactly the same record and the same numbers.
+    """
+    results, spent = [], 0
+    for version in payload.versions:
+        record = await registry.get(team_id, name, version)
+        if record is None:
+            raise RunFailed(f"Unknown version {version}", 404, "not_found")
+        for model in payload.models:
+            for case in payload.cases:
+                try:
+                    prompt_text = render(record["template"], case.input)
+                except ValueError as exc:
+                    return JSONResponse({"error": {"message": str(exc), "type": "invalid_request",
+                                                   "code": "invalid_request"}}, 400)
+                body = {"model": model, "max_tokens": payload.max_tokens, "temperature": 0,
+                        "messages": [{"role": "user", "content": prompt_text}]}
+                tokens_estimate, inr_estimate = estimate_cost(body, pv.max_price())
+                res, refusal = await store.admit(key_hash(authorization), tokens_estimate, inr_estimate)
+                if res is None:
+                    raise RunFailed(f"Budget or rate limit stopped the run: {refusal}",
+                                    429, refusal or "request_rejected")
+                tokens, provider, text, inr = 0, None, "", 0.0
+                started = time.perf_counter()
+                try:
+                    attempt = await pv.call(body, "cheapest")
+                    provider = attempt.name
+                    if attempt.payload is not None:
+                        tokens = int((attempt.payload.get("usage") or {}).get("total_tokens") or 0)
+                        text = ((attempt.payload.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+                finally:
+                    price = pv.PROVIDERS[provider]["price"] if provider else None
+                    await store.settle(res, tokens=tokens, price_per_1k=price)
+                latency_ms = round((time.perf_counter() - started) * 1000, 1)
+                inr = round(tokens / 1000 * price, 6) if (provider and tokens) else 0.0
+                passed, why = score(text, case.check)
+                spent += tokens
+                results.append({"version": version, "model": model, "input": case.input,
+                                "passed": passed, "why": why, "output": text[:500],
+                                "provider": provider, "tokens": tokens,
+                                "latency_ms": latency_ms, "inr": inr})
+
+    totals = {}
+    for row in results:
+        entry = totals.setdefault(row["version"], {"passed": 0, "cells": 0, "tokens": 0,
+                                                   "inr": 0.0, "latency_ms": 0.0})
+        entry["cells"] += 1
+        entry["passed"] += 1 if row["passed"] else 0
+        entry["tokens"] += row["tokens"]
+        entry["inr"] = round(entry["inr"] + row["inr"], 6)
+        entry["latency_ms"] = round(entry["latency_ms"] + row["latency_ms"], 1)
+    for version, entry in totals.items():
+        entry["score"] = round(entry["passed"] / entry["cells"], 4) if entry["cells"] else 0.0
+        entry["latency_ms_avg"] = round(entry["latency_ms"] / entry["cells"], 1) if entry["cells"] else 0.0
+    ranked = sorted(totals.items(), key=lambda kv: (-kv[1]["score"], kv[0]))
+    run = {"run_id": run_id, "prompt": name, "versions": payload.versions,
+           "models": payload.models, "cases": len(payload.cases), "cells": results,
+           "totals": totals, "winner": ranked[0][0] if ranked else None,
+           "tokens": spent,
+           "inr": round(sum(row["inr"] for row in results), 6),
+           "latency_ms": round(sum(row["latency_ms"] for row in results), 1),
+           "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    await registry.save_run(team_id, run)
+    return run
+
+
+# Runs that this process is executing right now. A record on disk that says
+# "running" while its id is not in here was interrupted by a restart, and it is
+# reported as failed rather than left looking busy forever.
+ACTIVE_RUNS: dict[str, str] = {}
 
 
 def build_router(get_store) -> APIRouter:
@@ -336,69 +446,77 @@ def build_router(get_store) -> APIRouter:
             return JSONResponse({"error": {"message": f"{calls} calls exceeds the {MAX_CALLS_PER_RUN} per run limit",
                                            "type": "invalid_request", "code": "invalid_request"}}, 400)
 
-        results, spent = [], 0
+        try:
+            run = await perform_run(registry, store, team_id, name, payload, authorization, uuid.uuid4().hex)
+        except RunFailed as exc:
+            return JSONResponse({"error": {"message": str(exc), "type": exc.code, "code": exc.code}},
+                                exc.status)
+        return run
+
+    @router.post("/api/eval/run")
+    async def start_run(request: Request, payload: RunRequest, authorization: str = Header("")):
+        """Queue an eval and return at once. The work happens off this request."""
+        store, team, team_id = await auth(request)
+        if team is None:
+            return JSONResponse({"error": {"message": "Invalid API key", "type": "invalid_api_key",
+                                           "code": "invalid_api_key"}}, 401)
+        registry = await registry_for(request, store)
+        calls = len(payload.versions) * len(payload.models) * len(payload.cases)
+        if calls == 0:
+            return JSONResponse({"error": {"message": "Nothing to run", "type": "invalid_request",
+                                           "code": "invalid_request"}}, 400)
+        if calls > MAX_CALLS_PER_RUN:
+            return JSONResponse({"error": {"message": f"{calls} calls exceeds the {MAX_CALLS_PER_RUN} per run limit",
+                                           "type": "invalid_request", "code": "invalid_request"}}, 400)
         for version in payload.versions:
-            record = await registry.get(team_id, name, version)
-            if record is None:
+            if await registry.get(team_id, payload.prompt, version) is None:
                 return JSONResponse({"error": {"message": f"Unknown version {version}", "type": "not_found",
                                                "code": "not_found"}}, 404)
-            for model in payload.models:
-                for case in payload.cases:
-                    try:
-                        prompt_text = render(record["template"], case.input)
-                    except ValueError as exc:
-                        return JSONResponse({"error": {"message": str(exc), "type": "invalid_request",
-                                                       "code": "invalid_request"}}, 400)
-                    body = {"model": model, "max_tokens": payload.max_tokens, "temperature": 0,
-                            "messages": [{"role": "user", "content": prompt_text}]}
-                    tokens_estimate, inr_estimate = estimate_cost(body, pv.max_price())
-                    res, refusal = await store.admit(key_hash(authorization), tokens_estimate, inr_estimate)
-                    if res is None:
-                        return JSONResponse({"error": {"message": f"Budget or rate limit stopped the run: {refusal}",
-                                                       "type": refusal or "request_rejected",
-                                                       "code": refusal or "request_rejected"}}, 429)
-                    tokens, provider, text, inr = 0, None, "", 0.0
-                    started = time.perf_counter()
-                    try:
-                        attempt = await pv.call(body, "cheapest")
-                        provider = attempt.name
-                        if attempt.payload is not None:
-                            tokens = int((attempt.payload.get("usage") or {}).get("total_tokens") or 0)
-                            text = ((attempt.payload.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
-                    finally:
-                        price = pv.PROVIDERS[provider]["price"] if provider else None
-                        await store.settle(res, tokens=tokens, price_per_1k=price)
-                    latency_ms = round((time.perf_counter() - started) * 1000, 1)
-                    inr = round(tokens / 1000 * price, 6) if (provider and tokens) else 0.0
-                    passed, why = score(text, case.check)
-                    spent += tokens
-                    results.append({"version": version, "model": model, "input": case.input,
-                                    "passed": passed, "why": why, "output": text[:500],
-                                    "provider": provider, "tokens": tokens,
-                                    "latency_ms": latency_ms, "inr": inr})
 
-        totals = {}
-        for row in results:
-            entry = totals.setdefault(row["version"], {"passed": 0, "cells": 0, "tokens": 0,
-                                                       "inr": 0.0, "latency_ms": 0.0})
-            entry["cells"] += 1
-            entry["passed"] += 1 if row["passed"] else 0
-            entry["tokens"] += row["tokens"]
-            entry["inr"] = round(entry["inr"] + row["inr"], 6)
-            entry["latency_ms"] = round(entry["latency_ms"] + row["latency_ms"], 1)
-        for version, entry in totals.items():
-            entry["score"] = round(entry["passed"] / entry["cells"], 4) if entry["cells"] else 0.0
-            entry["latency_ms_avg"] = round(entry["latency_ms"] / entry["cells"], 1) if entry["cells"] else 0.0
-        ranked = sorted(totals.items(), key=lambda kv: (-kv[1]["score"], kv[0]))
-        run = {"run_id": uuid.uuid4().hex, "prompt": name, "versions": payload.versions,
-               "models": payload.models, "cases": len(payload.cases), "cells": results,
-               "totals": totals, "winner": ranked[0][0] if ranked else None,
-               "tokens": spent,
-               "inr": round(sum(row["inr"] for row in results), 6),
-               "latency_ms": round(sum(row["latency_ms"] for row in results), 1),
-               "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-        await registry.save_run(team_id, run)
-        return run
+        run_id = uuid.uuid4().hex
+        record = {"run_id": run_id, "prompt": payload.prompt, "status": "queued", "cells": [],
+                  "totals": {}, "winner": None, "tokens": 0, "inr": 0.0, "latency_ms": 0.0,
+                  "versions": payload.versions, "models": payload.models, "cases": len(payload.cases),
+                  "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        await registry.save_run(team_id, record)
+        ACTIVE_RUNS[run_id] = team_id
+
+        async def worker() -> None:
+            running = {**record, "status": "running",
+                       "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            await registry.save_run(team_id, running)
+            try:
+                done = await perform_run(registry, store, team_id, payload.prompt, payload, authorization, run_id)
+                done["status"] = "done"
+                await registry.save_run(team_id, done)
+            except RunFailed as exc:
+                await registry.save_run(team_id, {**running, "status": "failed", "error": str(exc),
+                                                  "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            except Exception as exc:  # a crash in a background task must not vanish
+                await registry.save_run(team_id, {**running, "status": "failed",
+                                                  "error": f"{type(exc).__name__}: {exc}"[:300],
+                                                  "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            finally:
+                ACTIVE_RUNS.pop(run_id, None)
+
+        asyncio.create_task(worker())
+        return {"run_id": run_id, "status": "queued", "poll": f"/api/eval/run/{run_id}"}
+
+    @router.get("/api/eval/run/{run_id}")
+    async def run_status(request: Request, run_id: str, authorization: str = Header("")):
+        store, team, team_id = await auth(request)
+        if team is None:
+            return JSONResponse({"error": {"message": "Invalid API key", "type": "invalid_api_key",
+                                           "code": "invalid_api_key"}}, 401)
+        registry = await registry_for(request, store)
+        record = await registry.get_run(team_id, run_id)
+        if record is None:
+            return JSONResponse({"error": {"message": "Unknown run", "type": "not_found",
+                                           "code": "not_found"}}, 404)
+        if record.get("status") in ("queued", "running") and run_id not in ACTIVE_RUNS:
+            record = {**record, "status": "failed",
+                      "error": "interrupted: the process restarted before this run finished"}
+        return record
 
     @router.post("/api/eval/prompts/{name}/promote")
     async def promote(request: Request, name: str, payload: Promote, authorization: str = Header("")):

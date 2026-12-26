@@ -28,7 +28,8 @@ def app(monkeypatch):
     monkeypatch.setenv("EVAL_HOOKS", "true")
     monkeypatch.delenv("REDIS_URL", raising=False)
     for price, name in enumerate(pv.PROVIDERS, 1):
-        for k, v in {"base_url": f"http://{name}", "model": name, "price": float(price)}.items():
+        for k, v in {"base_url": f"http://{name}", "model": name, "price": float(price),
+                     "api_key": "test-key"}.items():
             monkeypatch.setitem(pv.PROVIDERS[name], k, v)
     monkeypatch.setattr(pv, "breakers", pv.MemoryBreakers())
     monkeypatch.setattr(pv, "client", httpx.AsyncClient(transport=Stub()))
@@ -270,3 +271,167 @@ def test_eval_cells_carry_latency_and_cost(app):
     assert totals["inr"] == pytest.approx(run["inr"])
     assert totals["tokens"] == 40
     assert totals["latency_ms_avg"] >= 0
+
+
+# ---------------------------------------------------------------- background runs
+#
+# These run against a real uvicorn server in a thread, not TestClient: a
+# background task outlives the request that started it, and TestClient closes
+# the event loop when the request returns, which would cancel it. Testing the
+# runner under a client that kills it would prove nothing.
+
+@pytest.fixture
+def live(monkeypatch):
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    for price, name in enumerate(pv.PROVIDERS, 1):
+        for k, v in {"base_url": f"http://{name}", "model": name, "price": float(price),
+                     "api_key": "test-key"}.items():
+            monkeypatch.setitem(pv.PROVIDERS[name], k, v)
+    monkeypatch.setenv("EVAL_HOOKS", "true")
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    monkeypatch.setattr(pv, "breakers", pv.MemoryBreakers())
+    monkeypatch.setattr(pv, "client", httpx.AsyncClient(transport=Stub()))
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(create_app(MemoryStore(1.0)), port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    client = httpx.Client(base_url=base, timeout=10)
+    for _ in range(80):
+        try:
+            if client.get("/healthz").status_code == 200:
+                break
+        except Exception:
+            time.sleep(0.1)
+    key = client.post("/api/eval/team", json={"budget_inr": 500}).json()["api_key"]
+    client.headers["Authorization"] = "Bearer " + key
+    yield client
+    client.close()
+    server.should_exit = True
+    thread.join(timeout=10)
+
+
+CASES = [{"input": "capital of France?", "check": {"type": "contains", "value": "paris"}},
+         {"input": "capital of Peru?", "check": {"type": "contains", "value": "lima"}}]
+
+
+def start_run(client, versions=("v1", "v2"), models=("groq", "gemini"), prompt="geo"):
+    return client.post("/api/eval/run", json={"prompt": prompt, "versions": list(versions),
+                                              "models": list(models), "cases": CASES})
+
+
+def wait_for(client, run_id, seconds=15.0):
+    import time
+
+    deadline = time.time() + seconds
+    record = {}
+    while time.time() < deadline:
+        record = client.get(f"/api/eval/run/{run_id}").json()
+        if record.get("status") in ("done", "failed"):
+            return record
+        time.sleep(0.05)
+    return record
+
+
+def test_a_run_returns_at_once_and_finishes_in_the_background(live, monkeypatch):
+    """The POST must not wait for the provider: that is the whole point."""
+    import time
+
+    from app import prompts as prompts_module
+
+    client = live
+    client.post("/api/eval/prompts", json={"name": "geo", "version": "v1", "template": "GOOD {input}"})
+    client.post("/api/eval/prompts", json={"name": "geo", "version": "v2", "template": "LAZY {input}"})
+
+    real_call = pv.call
+    calls = []
+
+    async def slow_call(body, policy, failed=None, skip=None):
+        calls.append(1)
+        await prompts_module.asyncio.sleep(0.4)  # a provider that takes 400 ms
+        return await real_call(body, policy, failed, skip)
+
+    monkeypatch.setattr(pv, "call", slow_call)
+
+    started = time.perf_counter()
+    response = start_run(client)
+    elapsed = time.perf_counter() - started
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["poll"] == f"/api/eval/run/{body['run_id']}"
+    # eight cells at 400 ms each is over three seconds of work; the POST must not wait
+    assert elapsed < 0.35, f"the POST took {elapsed:.2f}s"
+
+    first = client.get(f"/api/eval/run/{body['run_id']}").json()
+    assert first["status"] in ("queued", "running"), first
+    assert first["cells"] == []  # nothing has finished yet, and it says so
+
+    record = wait_for(client, body["run_id"])
+    assert record["status"] == "done", record
+    assert record["winner"] == "v1"
+    assert record["totals"]["v1"]["score"] == 1.0
+    assert record["totals"]["v2"]["score"] == 0.0
+    assert len(record["cells"]) == 8
+    assert len(calls) == 8
+
+
+def test_a_failed_run_is_visible_not_silent(live, monkeypatch):
+    client = live
+    client.post("/api/eval/prompts", json={"name": "geo", "version": "v1", "template": "GOOD {input}"})
+
+    async def broken(body, policy, failed=None, skip=None):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(pv, "call", broken)
+    run_id = start_run(client, versions=("v1",), models=("groq",)).json()["run_id"]
+
+    record = wait_for(client, run_id)
+    assert record["status"] == "failed", record
+    assert "provider exploded" in record["error"]
+
+
+def test_a_run_whose_process_died_is_reported_as_interrupted(live, monkeypatch):
+    """A record that says running, with no task behind it, is not running.
+
+    This is what a restart leaves behind: the row is on disk, the coroutine is
+    gone. Reporting it as running forever would be a lie in the UI.
+    """
+    import time
+
+    from app import prompts as prompts_module
+
+    client = live
+    client.post("/api/eval/prompts", json={"name": "geo", "version": "v1", "template": "GOOD {input}"})
+
+    real_call = pv.call
+
+    async def slow_call(body, policy, failed=None, skip=None):
+        await prompts_module.asyncio.sleep(0.5)
+        return await real_call(body, policy, failed, skip)
+
+    monkeypatch.setattr(pv, "call", slow_call)
+    run_id = start_run(client, versions=("v1",), models=("groq",)).json()["run_id"]
+    assert client.get(f"/api/eval/run/{run_id}").json()["status"] in ("queued", "running")
+
+    # the process "restarts": the task is forgotten, the record stays on disk
+    prompts_module.ACTIVE_RUNS.pop(run_id, None)
+    body = client.get(f"/api/eval/run/{run_id}").json()
+    assert body["status"] == "failed"
+    assert "interrupted" in body["error"]
+    time.sleep(0.6)
+
+
+def test_an_unknown_version_never_starts_a_run(live):
+    client = live
+    client.post("/api/eval/prompts", json={"name": "geo", "version": "v1", "template": "GOOD {input}"})
+    assert start_run(client, versions=("nope",)).status_code == 404

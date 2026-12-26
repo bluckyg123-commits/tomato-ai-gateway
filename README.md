@@ -68,7 +68,7 @@ in-process.
 python3 -m venv .v && . .v/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # then set GROQ_API_KEY and GEMINI_API_KEY
-python -m pytest -q             # 119 passed, 12 skipped
+python -m pytest -q             # 123 passed, 12 skipped
 python -m uvicorn app.main:app --port 8000
 ```
 
@@ -87,7 +87,7 @@ claim. [SUBMISSION.md](SUBMISSION.md) is the short write-up.
 
 Proven, with the evidence named:
 
-- **131 tests pass** with a real Postgres 16 and a real Redis; 119 pass and 12 skip
+- **135 tests pass** with a real Postgres 16 and a real Redis; 123 pass and 12 skip
   with neither. Every provider call in the suite goes through a stub, so the
   tests prove the gateway's behaviour, not a model's.
 - **A real Gemini call works**: HTTP 200, model `gemini-3.5-flash-lite`, 0.6 s,
@@ -128,6 +128,7 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | `GROQ_API_KEY`, `GEMINI_API_KEY` | provider credentials. Empty means that provider is skipped |
 | `GROQ_MODEL`, `GEMINI_MODEL` | the model id to send to each provider. Defaults to `openai/gpt-oss-120b` and `gemini-3.5-flash-lite`, both callable on a free key |
 | `GROQ_BASE_URL`, `GEMINI_BASE_URL` | provider base URLs, already set in `.env.example` |
+| `OPENROUTER_*`, `TOGETHER_*`, `DEEPSEEK_*` | three more OpenAI-compatible slots in `.env.example`, with real base URLs and no keys. A slot with a base URL, a model id and a key joins routing and the dashboard with no code change; with no key it is listed as not configured and never routed to |
 | `GROQ_PRICE`, `GEMINI_PRICE` | INR per 1K tokens, used for budgets and routing |
 | `GROQ_LATENCY`, `GEMINI_LATENCY`, `GROQ_QUALITY`, `GEMINI_QUALITY` | ranking numbers for the `fastest` and `best_quality` policies |
 | `EVAL_HOOKS` | `true` enables the whole `/api/eval` surface |
@@ -218,7 +219,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 131 passed
+# expect: 135 passed
 ```
 
 ## Docker
@@ -234,9 +235,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 119 pass with no Postgres and no Redis.
+- 123 pass with no Postgres and no Redis.
 - 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (131 pass in total). The Postgres-only trace path is covered by two
+  otherwise (135 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
@@ -319,6 +320,20 @@ the page cannot be wrong about it.
 A request is marked synthetic when its provider's base URL is a local address,
 or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
 the page cannot be wrong about it.
+
+### Running an eval in the background
+
+`POST /api/eval/run` queues a run and returns at once with a run id and a status,
+and `GET /api/eval/run/{id}` answers `queued`, `running`, `done` or `failed`. The
+work happens off the request path, so a run of forty cells does not hold the
+connection open and does not slow anything else down: the request that starts it
+returns in milliseconds while the cells are still going. The record is saved
+through the same registry as a synchronous run, so a Postgres deployment keeps it
+across a restart; a record that says `running` with no task behind it (the process
+died) is reported as `failed` with `interrupted` in the reason rather than left
+looking busy forever. A run that throws is recorded as `failed` with the error,
+never silently dropped. The synchronous route `POST /api/eval/prompts/{name}/evals`
+is unchanged and still returns the finished record.
 
 ## Prompt registry and evals
 All behind `/api/eval` and `EVAL_HOOKS`. Two keys apply: `ADMIN_KEY`, when set,

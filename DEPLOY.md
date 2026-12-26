@@ -74,6 +74,14 @@ is needed.
    dashboard. Creating a team, registering or promoting a prompt and running an
    eval all still need the key.
 
+   Five provider slots exist, all OpenAI-compatible: **Groq** and **Gemini** are
+   the two this build was written around, and **OpenRouter**, **Together** and
+   **DeepSeek** are slots in `.env.example` with their real base URLs and no
+   keys. Add a key and a model id to any slot and it joins routing, the fallback
+   order, the dashboard and the eval grid with no code change; leave it empty and
+   the dashboard lists it as not configured and nothing is routed to it. This
+   deployment has no keys in any slot, which is why its provider list is empty.
+
    `gemini_strong` is not a fourth secret: it inherits `GEMINI_API_KEY`. It is a
    second model on the same vendor, and this runbook calls it that. It exists
    because a real Gemini key returned HTTP 503 "experiencing high demand" for
