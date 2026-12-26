@@ -127,6 +127,64 @@ def first_request(origin: str) -> str:
     return create + "\n\n" + chat
 
 
+IST = timezone(timedelta(hours=5, minutes=30))
+MIN_HOURS_FOR_PROJECTION = 0.5
+MIN_REQUESTS_FOR_PROJECTION = 10
+
+
+def today_block(traces: list[dict], now: datetime | None = None) -> dict:
+    """Today so far, and a projection only when the rate is worth projecting.
+
+    "Today" is the calendar day in Asia/Kolkata, because that is the day the
+    people reading this page are in. The projection is the rate so far carried
+    to midnight, and it is labelled as a projection wherever it appears: two
+    requests in ten minutes extrapolated to 24 hours is a number that looks
+    authoritative and means nothing, so below half an hour of the day or ten
+    requests there is no projection at all, only the count and a sentence
+    saying what is missing.
+    """
+    now = now or datetime.now(timezone.utc)
+    local = now.astimezone(IST)
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    elapsed = (local - start).total_seconds() / 3600.0
+
+    today = []
+    for trace in traces:
+        when = _when(trace.get("ts"))
+        if when is not None and when >= start:
+            today.append(trace)
+
+    requests = len(today)
+    spend = round(sum(_num(t.get("inr"), 0.0) for t in today), 6)
+    enough = elapsed >= MIN_HOURS_FOR_PROJECTION and requests >= MIN_REQUESTS_FOR_PROJECTION
+
+    out = {
+        "day": start.date().isoformat(),
+        "timezone": "Asia/Kolkata",
+        "hours_elapsed": round(elapsed, 2),
+        "requests": requests,
+        "spend_inr": spend,
+        "projection": None,
+        "needs": {"hours": MIN_HOURS_FOR_PROJECTION, "requests": MIN_REQUESTS_FOR_PROJECTION},
+    }
+    if enough:
+        rate_requests = requests / elapsed
+        rate_spend = spend / elapsed
+        out["projection"] = {
+            "requests": int(round(rate_requests * 24)),
+            "spend_inr": round(rate_spend * 24, 4),
+            "requests_per_hour": round(rate_requests, 2),
+            "spend_inr_per_hour": round(rate_spend, 4),
+            "based_on": {"requests": requests, "hours": round(elapsed, 2)},
+        }
+    else:
+        out["why_not"] = (
+            f"{requests} request{'s' if requests != 1 else ''} in {elapsed:.1f} h today; "
+            f"a projection needs at least {MIN_REQUESTS_FOR_PROJECTION} requests and "
+            f"{MIN_HOURS_FOR_PROJECTION:g} h of the day")
+    return out
+
+
 def provider_table() -> list[dict]:
     """Every provider this process knows about, and whether it can serve.
 
@@ -150,7 +208,22 @@ def provider_table() -> list[dict]:
 
 
 def summarise(traces: list[dict], minutes: int = WINDOW_MINUTES) -> dict:
-    """Group trace records by team and by provider, and keep the recent ones."""
+    """Group trace records by team and by provider, and keep the recent ones.
+
+    `traces` may cover more than the window: the caller passes everything since
+    midnight so the today block has the whole day, and the window aggregates are
+    taken from the recent part of it.
+    """
+    now = datetime.now(timezone.utc)
+    all_traces = traces
+    window_start = now - timedelta(minutes=max(1, minutes))
+    in_window = []
+    for trace in traces:
+        when = _when(trace.get("ts"))
+        if when is None or when >= window_start:  # a record with no time still counts
+            in_window.append(trace)
+    traces = in_window
+
     teams: dict[str, dict] = {}
     providers: dict[str, dict] = {}
     recent: list[dict] = []
@@ -251,6 +324,7 @@ def summarise(traces: list[dict], minutes: int = WINDOW_MINUTES) -> dict:
         "providers": table,
         "series": series(traces, minutes),
         "recent": recent[:RECENT_ROWS],
+        "today": today_block(all_traces, now),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
@@ -321,6 +395,20 @@ PAGE = """<!doctype html>
     border-radius: 9px; padding: 6px 11px; font: inherit; font-size: 13px; cursor: pointer;
   }
   .ghost:hover { background: var(--panel-2); }
+  .live { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted);
+          text-transform: uppercase; letter-spacing: .08em; }
+  .live .led { width: 7px; height: 7px; border-radius: 50%; background: var(--good); animation: pulse 2.4s ease-in-out infinite; }
+  .live.stalled { color: var(--warn); }
+  .live.stalled .led { background: var(--warn); animation: none; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
+  @keyframes bump { from { color: var(--accent); transform: translateY(-1px); } to { color: inherit; transform: none; } }
+  .bump { animation: bump .55s ease-out; }
+  .today {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 18px;
+  }
+  .today .stat { background: var(--panel); }
+  .today .v.proj { color: var(--accent); }
+  .today .note { color: var(--muted); font-size: 11px; margin-top: 2px; }
   .hero {
     background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 22px 24px; display: grid; gap: 18px;
@@ -384,12 +472,16 @@ PAGE = """<!doctype html>
   footer { margin-top: 26px; color: var(--muted); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
   @media (max-width: 900px) {
     .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .today { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .today .stat:last-child { grid-column: 1 / -1; }
     .grid2 { grid-template-columns: 1fr; }
     .hero .big { font-size: 38px; }
   }
   @media (max-width: 480px) {
     .wrap { padding: 16px 14px 44px; }
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .today { grid-template-columns: 1fr; }
+    .today .stat:last-child { grid-column: auto; }
     .hero { padding: 18px 16px; }
     .hero .big { font-size: 32px; }
     section.panel { padding: 15px 14px; }
@@ -405,6 +497,7 @@ PAGE = """<!doctype html>
   <header class="top">
     <span class="brand"><span class="dot"></span>Tomato AI Gateway</span>
     <span class="pill" id="pill"><span class="led"></span><span id="pillText">checking</span></span>
+    <span class="live" id="liveState"><span class="led"></span><span id="liveText">live</span></span>
     <span class="spacer"></span>
     <button class="ghost" id="theme" type="button" aria-label="Switch theme">light</button>
     <a class="ghost" href="/" style="text-decoration:none">landing</a>
@@ -412,6 +505,16 @@ PAGE = """<!doctype html>
   </header>
 
   <div class="banner" id="banner"></div>
+
+  <div class="today">
+    <div class="stat"><div class="v" id="todayRequests">0</div><div class="k">requests today, IST</div></div>
+    <div class="stat"><div class="v" id="todaySpend">&#8377;0.00</div><div class="k">spend today, IST</div></div>
+    <div class="stat">
+      <div class="v proj" id="todayProjection">&mdash;</div>
+      <div class="k">projection to midnight</div>
+      <div class="note" id="todayNote">waiting for data</div>
+    </div>
+  </div>
 
   <div class="hero">
     <div class="headline">
@@ -562,6 +665,34 @@ PAGE = """<!doctype html>
     svg.innerHTML = parts.join('');
   }
 
+  function renderToday(t) {
+    document.getElementById('todayRequests').textContent = t.requests;
+    document.getElementById('todaySpend').textContent = money(t.spend_inr);
+    var value = document.getElementById('todayProjection');
+    var note = document.getElementById('todayNote');
+    if (t.projection) {
+      value.innerHTML = '&asymp; ' + t.projection.requests + ' requests &middot; ' + money(t.projection.spend_inr);
+      // say what it is, and what it is made of, every time it is shown
+      note.textContent = 'projection, not a measurement: the rate over ' +
+        t.projection.based_on.hours + ' h of today (' + t.projection.based_on.requests +
+        ' requests), carried to midnight';
+    } else {
+      value.textContent = 'not enough data yet';
+      note.textContent = t.why_not || 'no requests today';
+    }
+  }
+
+  var lastSeen = {};
+  function bump(id, value) {
+    if (lastSeen[id] !== undefined && lastSeen[id] !== value) {
+      var el = document.getElementById(id);
+      el.classList.remove('bump');
+      void el.offsetWidth;  // restart the animation
+      el.classList.add('bump');
+    }
+    lastSeen[id] = value;
+  }
+
   function render(d) {
     var w = d.window, st = d.status || {state: 'degraded', detail: ''};
     var pill = document.getElementById('pill');
@@ -579,7 +710,10 @@ PAGE = """<!doctype html>
       banner.style.display = 'none';
     }
 
+    bump('requests', w.requests);
+    bump('todayRequests', (d.today || {}).requests);
     document.getElementById('requests').textContent = w.requests;
+    renderToday(d.today || {requests: 0, spend_inr: 0, projection: null});
     document.getElementById('windowLabel').textContent = 'requests in the last ' +
       (w.minutes >= 60 ? Math.round(w.minutes / 60) + ' hour' + (w.minutes >= 120 ? 's' : '') : w.minutes + ' minutes');
     document.getElementById('errorRate').textContent = pct(w.error_rate);
@@ -629,14 +763,58 @@ PAGE = """<!doctype html>
       w.traces + ' traces in the window';
   }
 
+  // Gentle by design: this runs on a free instance that sleeps, and a page left
+  // open in a background tab should cost nothing at all.
+  var POLL_MS = 10000;
+  var MAX_FAILURES = 4;
+  var failures = 0;
+  var timer = null;
+  var lastOk = null;
+
+  function setLive(state, text) {
+    var live = document.getElementById('liveState');
+    live.className = 'live' + (state === 'ok' ? '' : ' stalled');
+    document.getElementById('liveText').textContent = text;
+  }
+
+  function stop(reason) {
+    if (timer) { clearInterval(timer); timer = null; }
+    setLive('stalled', reason);
+  }
+
   function tick() {
+    if (document.hidden) { return; }  // a hidden tab asks the server for nothing
     var target = new URL('traces/summary', location.href);
     if (adminKey) { target.searchParams.set('admin_key', adminKey); }
-    fetch(target, {cache: 'no-store'}).then(function (r) { return r.json(); }).then(render)
-      .catch(function (e) { document.getElementById('foot').textContent = 'summary unavailable: ' + e; });
+    fetch(target, {cache: 'no-store'}).then(function (r) {
+      if (!r.ok) { throw new Error('HTTP ' + r.status); }
+      return r.json();
+    }).then(function (d) {
+      failures = 0;
+      lastOk = Date.now();
+      render(d);
+      setLive('ok', 'live');
+    }).catch(function (e) {
+      failures += 1;
+      document.getElementById('foot').textContent = 'summary unavailable (' + failures + '/' +
+        MAX_FAILURES + '): ' + e;
+      if (failures >= MAX_FAILURES) { stop('paused'); }  // stop rather than hammer a down service
+    });
   }
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) { failures = 0; tick(); }  // catch up the moment it is visible again
+  });
+
   tick();
-  setInterval(tick, 5000);
+  timer = setInterval(tick, POLL_MS);
+  setInterval(function () {
+    if (lastOk) {
+      var seconds = Math.round((Date.now() - lastOk) / 1000);
+      document.getElementById('foot').textContent = 'updated ' + seconds + ' s ago \u00b7 refreshed every ' +
+        (POLL_MS / 1000) + ' s';
+    }
+  }, 1000);
 })();
 </script>
 </body>
@@ -653,7 +831,12 @@ def build_router(get_store) -> APIRouter:
     async def gather(request: Request) -> list[dict]:
         store = await get_store(request)
         minutes = int(_num(request.query_params.get("minutes"), WINDOW_MINUTES))
-        since = datetime.now(timezone.utc) - timedelta(minutes=max(1, minutes))
+        # the window plus the whole of today in Asia/Kolkata, so the today block
+        # and its projection see the day rather than the last hour
+        local = datetime.now(timezone.utc).astimezone(IST)
+        since_local = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_minutes = (datetime.now(timezone.utc) - since_local).total_seconds() / 60.0
+        since = datetime.now(timezone.utc) - timedelta(minutes=max(1, minutes, day_minutes))
         traces = await store.recent_traces(MAX_TRACES)
         kept = []
         for trace in traces:

@@ -162,3 +162,80 @@ def test_the_summary_carries_what_the_page_shows():
     assert gemini["vendor"] == "gemini"
     assert "configured" in gemini and "share" in gemini
     assert gemini["share"] == 0.5
+
+
+def _at(hours_utc, requests=0, inr=0.01):
+    """Traces stamped at a fixed UTC hour, for the today arithmetic."""
+    base = datetime(2026, 12, 26, hours_utc, 0, tzinfo=timezone.utc)
+    return [dict(trace(), ts=(base + timedelta(seconds=30 * i)).isoformat()) for i in range(requests)]
+
+
+def test_the_projection_is_the_rate_so_far_carried_to_midnight():
+    from app.dashboard import today_block
+
+    # 06:00 UTC is 11:30 in Asia/Kolkata, so 11.5 hours of the day have gone
+    now = datetime(2026, 12, 26, 6, 0, tzinfo=timezone.utc)
+    traces = _at(5, requests=46, inr=0.01)
+    out = today_block(traces, now=now)
+    assert out["day"] == "2026-12-26" and out["timezone"] == "Asia/Kolkata"
+    assert out["hours_elapsed"] == 11.5
+    assert out["requests"] == 46
+    assert out["spend_inr"] == pytest.approx(0.46)
+    projection = out["projection"]
+    assert projection is not None
+    # 46 requests in 11.5 h is 4 per hour, which is 96 in a 24 hour day
+    assert projection["requests_per_hour"] == pytest.approx(4.0)
+    assert projection["requests"] == 96
+    assert projection["spend_inr"] == pytest.approx(0.96)
+    assert projection["based_on"] == {"requests": 46, "hours": 11.5}
+
+
+def test_no_projection_from_two_requests():
+    """Two requests extrapolated to a day is a confident-looking number with nothing behind it."""
+    from app.dashboard import today_block
+
+    now = datetime(2026, 12, 26, 6, 0, tzinfo=timezone.utc)
+    out = today_block(_at(5, requests=2), now=now)
+    assert out["requests"] == 2
+    assert out["projection"] is None
+    assert "2 requests" in out["why_not"]
+    assert out["needs"] == {"hours": 0.5, "requests": 10}
+
+
+def test_no_projection_before_half_an_hour_of_the_day():
+    from app.dashboard import today_block
+
+    # 19:00 UTC on the 25th is 00:30 IST on the 26th: half an hour in
+    now = datetime(2026, 12, 25, 19, 30, tzinfo=timezone.utc)
+    out = today_block(_at(19, requests=20), now=now)
+    assert out["hours_elapsed"] == 1.0
+    assert out["requests"] == 20
+    assert out["projection"] is not None  # 20 requests and an hour is enough
+
+    early = datetime(2026, 12, 25, 18, 50, tzinfo=timezone.utc)  # 00:20 IST
+    out_early = today_block(_at(18, requests=20), now=early)
+    assert out_early["hours_elapsed"] < 0.5
+    assert out_early["projection"] is None
+
+
+def test_yesterday_does_not_count_as_today():
+    from app.dashboard import today_block
+
+    now = datetime(2026, 12, 26, 6, 0, tzinfo=timezone.utc)
+    old = [dict(trace(), ts="2026-12-25T05:00:00+00:00") for _ in range(40)]
+    out = today_block(old, now=now)
+    assert out["requests"] == 0
+    assert out["projection"] is None
+
+
+def test_the_page_carries_the_today_block_and_a_gentle_live_poll(app):
+    application, _ = app
+    page = TestClient(application).get("/api/eval/dashboard").text
+    assert "requests today, IST" in page and "projection to midnight" in page
+    # the poll is gentle, pauses on a hidden tab and gives up on a failing service
+    assert "POLL_MS = 10000" in page
+    assert "document.hidden" in page and "visibilitychange" in page
+    assert "MAX_FAILURES = 4" in page
+    # the projection is labelled as one wherever it can appear
+    assert "projection, not a measurement" in page
+    assert "not enough data yet" in page

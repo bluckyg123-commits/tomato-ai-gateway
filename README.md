@@ -68,7 +68,7 @@ in-process.
 python3 -m venv .v && . .v/bin/activate
 pip install -r requirements.txt
 cp .env.example .env            # then set GROQ_API_KEY and GEMINI_API_KEY
-python -m pytest -q             # 114 passed, 12 skipped
+python -m pytest -q             # 119 passed, 12 skipped
 python -m uvicorn app.main:app --port 8000
 ```
 
@@ -87,7 +87,7 @@ claim. [SUBMISSION.md](SUBMISSION.md) is the short write-up.
 
 Proven, with the evidence named:
 
-- **126 tests pass** with a real Postgres 16 and a real Redis; 114 pass and 12 skip
+- **131 tests pass** with a real Postgres 16 and a real Redis; 119 pass and 12 skip
   with neither. Every provider call in the suite goes through a stub, so the
   tests prove the gateway's behaviour, not a model's.
 - **A real Gemini call works**: HTTP 200, model `gemini-3.5-flash-lite`, 0.6 s,
@@ -218,7 +218,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 126 passed
+# expect: 131 passed
 ```
 
 ## Docker
@@ -234,9 +234,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 114 pass with no Postgres and no Redis.
+- 119 pass with no Postgres and no Redis.
 - 12 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (126 pass in total). The Postgres-only trace path is covered by two
+  otherwise (131 pass in total). The Postgres-only trace path is covered by two
   of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
@@ -279,7 +279,15 @@ index needs data to tune its lists against.
 refreshes every 5 seconds and shows:
 
 - a status pill that reads **serving** with the providers that are configured, or
-  **degraded** when none is
+  **degraded** when none is, and a live indicator that says when the last refresh
+  succeeded
+- a **today** block: requests and spend since midnight in Asia/Kolkata, and a
+  projection to midnight at the rate so far. The projection appears only with at
+  least 10 requests and half an hour of the day behind it, it is labelled as a
+  projection every time it is shown, and it says what it is made of ("the rate
+  over 16.7 h of today, 10 requests"). Below that it says "not enough data yet"
+  and why, because two requests extrapolated to a day is a confident-looking
+  number with nothing behind it
 - the window totals: requests, error rate, p50, p95, spend in INR, cache hit rate
   and fallback count
 - requests and spend over time, 24 buckets drawn as plain SVG
@@ -294,6 +302,13 @@ refreshes every 5 seconds and shows:
   link, breakpoints at 900px and 480px, and `prefers-reduced-motion` respected
 - with no traces at all, an empty state that says so and prints the two curl
   commands that make the first request, using the deployment's own origin
+
+The page refreshes itself every 10 seconds, which is gentle because the free
+instance sleeps. It asks for nothing at all while the tab is hidden, it catches
+up the moment the tab is visible again, and it stops after four failed refreshes
+instead of hammering a service that is down; the footer says how long ago the
+last good refresh was. A number that changes gets a brief colour flash, and
+`prefers-reduced-motion` turns that off.
 
 ![The live dashboard in its empty state on the deployment as it stands today: degraded, no provider configured, and the two commands that make the first request](docs/dashboard.png)
 
