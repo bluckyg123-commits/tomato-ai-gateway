@@ -350,7 +350,8 @@ def create_app(store=None) -> FastAPI:
                             attempt = retry
                     if schema_state == "failed":
                         # The provider still billed these tokens.
-                        await store.settle(res, tokens=tokens, price_per_1k=pv.PROVIDERS[attempt.name]["price"])
+                        billed = pv.PROVIDERS[attempt.name]["price"] if attempt.name else None
+                        await store.settle(res, tokens=tokens, price_per_1k=billed)
                         trace.update(status=502, error="schema_validation_failed", tokens=tokens)
                         return error(502, f"Response did not match the requested schema: {schema_error}",
                                      "schema_validation_failed")
