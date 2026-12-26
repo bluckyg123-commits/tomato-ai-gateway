@@ -239,7 +239,9 @@ not been deployed: that needs an account, and the runbook says so.
   tests comes from a stub, so "complete" above means "complete against the
   contract", not "verified in production".
 
-Known limits are listed in `WALKTHROUGH.md`.
+`ARCHITECTURE.md` covers the shape, where state lives, failure handling and the
+decisions worth defending. `WALKTHROUGH.md` covers the questions a reviewer will
+ask, in the order they will ask them.
 
 ## AI usage
 
