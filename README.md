@@ -242,26 +242,3 @@ not been deployed: that needs an account, and the runbook says so.
 `ARCHITECTURE.md` covers the shape, where state lives, failure handling and the
 decisions worth defending. `WALKTHROUGH.md` covers the questions a reviewer will
 ask, in the order they will ask them.
-
-## AI usage
-
-Initial gateway code and tests generated with Claude.
-2026-12-26: crash fixes, atomic budget reservation, token budget and stream
-failure handling written with Claude; tests written and run the same
-day against a stub provider.
-2026-12-26: Postgres team and reservation ledger, Redis rate limit and trace
-stream added with Claude, tested against a real Postgres 14 and Redis
-6.2 in the sandbox.
-2026-12-26: JSON-schema enforcement and repair, and Redis-shared circuit
-breakers, added with Claude.
-2026-12-26: the load harness (fake provider, load test) and the measured
-figures in WALKTHROUGH.md were written and run with Claude.
-2026-12-26: tool-based refund agent and two regression fixes written with Claude.
-2026-12-26: dashboard (summary endpoint and page) written with Claude; verified
-by rendering it in a headless browser against real Postgres and Redis traces.
-2026-12-26: dashboard per-provider figures, recent-requests table and the
-simulated-data banner written with Claude, verified by rendering the page in a
-headless browser against real Postgres and Redis traces.
-2026-12-26: semantic cache with a configurable threshold and TTL written with
-Claude, tested against real pgvector, with the embedding call served by the fake
-provider so the cache path could be exercised without a real key.
