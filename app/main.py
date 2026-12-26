@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -54,6 +55,18 @@ def error(status: int, msg: str, code: str) -> JSONResponse:
 
 def hooks_on() -> bool:
     return os.getenv("EVAL_HOOKS") == "true"
+
+
+def safe_error(exc: Exception) -> str:
+    """An error for the health check, with anything credential-shaped removed.
+
+    A driver message can quote the URL it failed on, and a URL can carry a
+    password. The type name is the useful part; the rest is scrubbed.
+    """
+    text = f"{type(exc).__name__}: {exc}"
+    text = re.sub(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"]+", "[url]", text)
+    text = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", "[host]", text)
+    return text[:200]
 
 
 def key_hash(authorization: str) -> str:
@@ -239,8 +252,55 @@ def create_app(store=None) -> FastAPI:
         return {"providers": list(pv.PROVIDERS)}
 
     @app.get("/healthz")
-    async def healthz():
-        return {"ok": True}
+    async def healthz(request: Request):
+        """One request that says whether the deploy is configured and reachable.
+
+        It reports presence and reachability, never a value: no DSN, no host, no
+        key. A configured dependency that cannot be reached makes this a 503, so
+        a misconfigured deploy is visible from the health check itself instead of
+        needing a hunt through logs.
+        """
+        dsn = (os.getenv("DATABASE_URL") or "").strip()
+        redis_url = (os.getenv("REDIS_URL") or "").strip()
+        report: dict = {
+            "ok": True,
+            "service": "tomato-gateway",
+            "postgres": {"configured": bool(dsn)},
+            "redis": {"configured": bool(redis_url)},
+            "admin_key": {"set": bool((os.getenv("ADMIN_KEY") or "").strip())},
+            "eval_hooks": hooks_on(),
+            "semantic_cache": {"configured": bool((os.getenv("SEMANTIC_CACHE") == "true"
+                                                   and (os.getenv("GEMINI_API_KEY") or "").strip()))},
+            "embed_model": os.getenv("EMBED_MODEL") or semantic_cache.DEFAULT_EMBED_MODEL,
+        }
+        problems = []
+
+        if dsn:
+            try:
+                store = await get_store(request)
+                await asyncio.wait_for(store.pool.fetchval("SELECT 1"), timeout=3)
+                report["postgres"]["reachable"] = True
+            except Exception as exc:
+                report["postgres"].update(reachable=False, error=safe_error(exc))
+                problems.append("postgres")
+
+        if redis_url:
+            try:
+                store = await get_store(request)
+                if store.redis is None:
+                    raise RuntimeError("redis client did not connect")
+                await asyncio.wait_for(store.redis.ping(), timeout=3)
+                report["redis"]["reachable"] = True
+            except Exception as exc:
+                report["redis"].update(reachable=False, error=safe_error(exc))
+                problems.append("redis")
+
+        report["traces"] = ("redis" if report["redis"].get("reachable")
+                            else "postgres" if report["postgres"].get("reachable") else "memory")
+        report["ok"] = not problems
+        if problems:
+            report["problems"] = problems
+        return JSONResponse(report, 200 if report["ok"] else 503)
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request, authorization: str = Header(""), x_tomato_chaos: str = Header("")):

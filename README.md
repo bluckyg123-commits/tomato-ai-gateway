@@ -118,15 +118,18 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | `CACHE_MAX_DISTANCE` | cosine distance a hit may have, default `0.08` (about 0.92 similarity) |
 | `CACHE_TTL_SECONDS` | how long an entry may be served, default `3600` |
 
-## With Postgres and Redis
+## With Postgres, and optionally Redis
 
 Both are optional, and both change what the gateway can promise:
 
-- `DATABASE_URL` moves teams and the budget ledger into Postgres, which is what
-  makes the budget hold across more than one worker. The schema is created on
-  startup. pgvector is only needed once the cache lands.
-- `REDIS_URL` shares the rate limit and the circuit breakers, and turns on the
-  `tomato:traces` stream.
+- `DATABASE_URL` moves teams, the budget ledger, prompts and traces into
+  Postgres, which is what makes the budget hold across more than one worker and
+  what lets the dashboard survive a restart. The schema is created on startup,
+  including the `traces` table and the pgvector extension.
+- `REDIS_URL` shares the rate limit and the circuit breakers between processes,
+  and moves traces to a `tomato:traces` stream instead of the Postgres table.
+  Without it, both fall back to per-process state, which is correct for a single
+  instance and wrong for two. The dashboard reads traces from either place.
 
 Any Postgres 14+ and Redis 6+ will do. To run them locally with Docker:
 
@@ -142,7 +145,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 67 passed
+# expect: 85 passed
 ```
 
 ## Docker
@@ -158,9 +161,10 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 75 pass with no Postgres and no Redis.
-- 8 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (83 pass in total). They use a real Postgres and a real Redis, and the Postgres ones
+- 79 pass with no Postgres and no Redis.
+- 11 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
+  otherwise (90 pass in total). The Postgres-only trace path is covered by two
+  of them, and it is the path the free deploy uses. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
 ```sh
@@ -252,6 +256,23 @@ platform's secret store, never in this file.
 latency and token counts. `tools/loadtest.py` fires a burst at a running
 gateway. Measured numbers and the caveats that go with them are in
 `WALKTHROUGH.md` section 7.
+
+## Health
+
+`GET /healthz` reports what the process has and whether it can reach it, never a
+value: no DSN, no host, no key. `ok` is true when every configured dependency
+answered, and a configured dependency that cannot be reached turns the response
+into a 503 with the reason, so a misconfigured deploy explains itself in one
+request.
+
+```json
+{"ok": true, "service": "tomato-gateway",
+ "postgres": {"configured": true, "reachable": true},
+ "redis": {"configured": false},
+ "admin_key": {"set": true}, "eval_hooks": true,
+ "semantic_cache": {"configured": true}, "embed_model": "gemini-embedding-2",
+ "traces": "postgres"}
+```
 
 ## Deploying
 
