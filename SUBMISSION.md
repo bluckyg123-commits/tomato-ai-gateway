@@ -89,7 +89,7 @@ with the reason when a configured dependency is unreachable.
 
 ## Honesty section, which is the part I would want a reviewer to read
 
-- 106 tests pass against a real Postgres 16 and Redis; 94 pass and 12 skip without
+- 112 tests pass against a real Postgres 16 and Redis; 100 pass and 12 skip without
   them. Provider calls in the suite go through a stub transport, so the tests
   prove the gateway, not a model.
 - A real Gemini chat call (HTTP 200, `gemini-3.5-flash-lite`, 0.6 s, 7 tokens) and

@@ -1,6 +1,7 @@
 """Tomato AI Gateway: OpenAI-compatible front door with routing, limits and guards."""
 import asyncio
 import hashlib
+import html
 import json
 import os
 import re
@@ -11,7 +12,7 @@ from datetime import datetime, timezone
 
 import httpx
 from fastapi import FastAPI, Header, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import admin
@@ -193,6 +194,98 @@ async def relay(attempt: pv.Attempt, head: list[str], lines, res: Reservation, s
         await attempt.response.aclose()
 
 
+def landing_page(report: dict) -> str:
+    """One small page, no framework and no build step.
+
+    It reads the same state /healthz does and says plainly what is and is not
+    configured. Nothing secret is rendered: the admin key is reported as set or
+    not set, never by value, so the dashboard link carries no key.
+    """
+    esc = html.escape
+    ok = report.get("ok")
+    providers = report.get("providers") or {}
+    usable = providers.get("usable") or []
+    vendors = providers.get("vendors") or []
+    models = {name: pv.PROVIDERS.get(name, {}).get("model", "") for name in usable}
+
+    def line(label: str, value: str, good: bool | None = None) -> str:
+        colour = "" if good is None else ("good" if good else "bad")
+        return f'<div class="row"><span class="k">{esc(label)}</span><span class="v {colour}">{value}</span></div>'
+
+    provider_rows = "".join(
+        line(name, esc(models[name] or "no model set")) for name in usable)
+    if not usable:
+        provider_rows = (
+            '<div class="row"><span class="k">providers</span><span class="v bad">'
+            'none configured &mdash; a chat request will answer 503 providers_unavailable</span></div>'
+        )
+
+    postgres = report.get("postgres") or {}
+    redis = report.get("redis") or {}
+    def dep(name: str, entry: dict) -> str:
+        if not entry.get("configured"):
+            return line(name, "not configured &mdash; state is in memory", None)
+        if entry.get("reachable"):
+            return line(name, "configured and reachable", True)
+        return line(name, f"configured but unreachable: {esc(str(entry.get('error') or ''))}", False)
+
+    admin = report.get("admin_key") or {}
+    badge = ('<span class="badge good">healthy</span>' if ok
+             else '<span class="badge bad">degraded</span>')
+    dash_note = ("needs <code>?admin_key=</code> because <code>ADMIN_KEY</code> is set"
+                 if admin.get("set") else "open, because ADMIN_KEY is not set")
+
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tomato AI Gateway</title>
+<style>
+ :root {{ color-scheme: light dark; }}
+ body {{ font: 15px/1.55 system-ui, -apple-system, Segoe UI, sans-serif; margin: 0; padding: 40px 24px; max-width: 720px; }}
+ h1 {{ font-size: 22px; margin: 0 0 6px; }}
+ p.lead {{ margin: 0 0 24px; opacity: .8; }}
+ .badge {{ font-size: 11px; text-transform: uppercase; letter-spacing: .06em; padding: 2px 8px;
+           border-radius: 999px; border: 1px solid currentColor; margin-left: 8px; }}
+ .good {{ color: #1a7f37; }} .bad {{ color: #b3261e; }}
+ .card {{ border: 1px solid rgba(128,128,128,.35); border-radius: 10px; padding: 14px 18px; margin: 0 0 20px; }}
+ .row {{ display: flex; gap: 12px; padding: 3px 0; }}
+ .k {{ min-width: 110px; opacity: .65; }}
+ .v {{ font-variant-numeric: tabular-nums; }}
+ h2 {{ font-size: 12px; text-transform: uppercase; letter-spacing: .05em; opacity: .65; margin: 26px 0 8px; }}
+ ul {{ margin: 0; padding-left: 18px; }} li {{ margin: 3px 0; }}
+ code {{ font-size: 13px; }}
+ footer {{ margin-top: 28px; font-size: 12px; opacity: .6; }}
+</style></head>
+<body>
+<h1>Tomato AI Gateway {badge}</h1>
+<p class="lead">An OpenAI-compatible gateway in front of several LLM providers: routing by
+policy, per-team budgets and rate limits, fallback and circuit breakers, a safe semantic
+cache, and a trace for every request.</p>
+
+<div class="card">
+{provider_rows}
+{line("vendors", esc(", ".join(vendors)) if vendors else "none")}
+{dep("postgres", postgres)}
+{dep("redis", redis)}
+{line("traces", esc(str(report.get("traces") or "memory")))}
+{line("semantic cache", "configured" if (report.get("semantic_cache") or {}).get("configured") else "off")}
+{line("embedding model", esc(str(report.get("embed_model") or "")))}
+{line("admin key", "set" if admin.get("set") else "not set")}
+</div>
+
+<h2>Try it</h2>
+<ul>
+ <li><a href="/docs">/docs</a>: the interactive API reference, every route this process serves.</li>
+ <li><a href="/api/eval/dashboard">/api/eval/dashboard</a>: the live dashboard ({dash_note}).</li>
+ <li><a href="/healthz">/healthz</a>: the same state as this page, as JSON.</li>
+</ul>
+
+<footer>Every number on the dashboard comes from the trace stream. Requests served by a stub
+provider are marked on the trace and shown with a banner, so simulated latency is never
+presented as a real model's.</footer>
+</body></html>"""
+
+
 def create_app(store=None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -251,8 +344,7 @@ def create_app(store=None) -> FastAPI:
             return error(404, "Not found", "not_found")
         return {"providers": list(pv.PROVIDERS)}
 
-    @app.get("/healthz")
-    async def healthz(request: Request):
+    async def health_state(request: Request) -> dict:
         """One request that says whether the deploy is configured and reachable.
 
         It reports presence and reachability, never a value: no DSN, no host, no
@@ -306,7 +398,18 @@ def create_app(store=None) -> FastAPI:
         report["ok"] = not problems
         if problems:
             report["problems"] = problems
+        return report
+
+    @app.get("/healthz")
+    async def healthz(request: Request):
+        """The machine-readable version. Same state as the landing page."""
+        report = await health_state(request)
         return JSONResponse(report, 200 if report["ok"] else 503)
+
+    @app.get("/", response_class=HTMLResponse)
+    async def landing(request: Request):
+        """A first visit should explain the service, not 404 at it."""
+        return HTMLResponse(landing_page(await health_state(request)))
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request, authorization: str = Header(""), x_tomato_chaos: str = Header("")):
