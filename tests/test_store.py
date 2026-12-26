@@ -184,6 +184,17 @@ def test_endpoint_path_on_postgres(monkeypatch):
     monkeypatch.setattr(pv, "client", httpx.AsyncClient(transport=Stub()))
     monkeypatch.setenv("REDIS_URL", REDIS)
     pv.breakers = pv.MemoryBreakers()
+    # Breaker state lives in Redis with a 5 minute TTL, so a test that shares a
+    # live Redis inherits whatever the last run left open. Start from clean.
+    async def clear_breakers():
+        from redis.asyncio import from_url
+
+        client = from_url(REDIS, decode_responses=True)
+        for key in await client.keys("tomato:breaker:*"):
+            await client.delete(key)
+        await client.aclose()
+
+    asyncio.run(clear_breakers())
 
     from fastapi.testclient import TestClient
 

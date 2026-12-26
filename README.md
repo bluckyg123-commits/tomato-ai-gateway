@@ -36,7 +36,7 @@ cp .env.example .env
 # the app reads .env itself on startup; exported variables override it
 
 python -m pytest -q
-# expect: 25 passed, 7 skipped
+# expect: 32 passed, 7 skipped
 # the 7 skips are the Postgres and Redis tests, which need a real server
 ```
 
@@ -136,7 +136,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 32 passed
+# expect: 39 passed
 ```
 
 ## Docker
@@ -152,7 +152,7 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 25 pass with no Postgres and no Redis.
+- 32 pass with no Postgres and no Redis.
 - 7 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
   otherwise. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
