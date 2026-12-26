@@ -606,6 +606,11 @@ PAGE = """<!doctype html>
       return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
     });
   };
+  var latency = function (ms) {
+    // a 32 second p95 is a number a person reads as 32.0 s, not 31954.3 ms
+    ms = Number(ms || 0);
+    return ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : ms + ' ms';
+  };
   var dash = function (s) { return (s === '' || s === null || s === undefined) ? '<span class="muted">-</span>' : esc(s); };
   var clock = function (ts) {
     // 2026-12-26T11:00:20.515829+00:00 -> 2026-12-26 11:00:20
@@ -720,8 +725,8 @@ PAGE = """<!doctype html>
     document.getElementById('windowLabel').textContent = 'requests in the last ' +
       (w.minutes >= 60 ? Math.round(w.minutes / 60) + ' hour' + (w.minutes >= 120 ? 's' : '') : w.minutes + ' minutes');
     document.getElementById('errorRate').textContent = pct(w.error_rate);
-    document.getElementById('p50').textContent = w.p50_ms + ' ms';
-    document.getElementById('p95').textContent = w.p95_ms + ' ms';
+    document.getElementById('p50').textContent = latency(w.p50_ms);
+    document.getElementById('p95').textContent = latency(w.p95_ms);
     document.getElementById('spend').textContent = money(w.spend_inr);
     document.getElementById('cacheRate').textContent = pct(w.cache_hit_rate);
     document.getElementById('fallbacks').textContent = w.fallbacks;
@@ -751,7 +756,7 @@ PAGE = """<!doctype html>
       var sim = r.synthetic ? ' <span class="chip sim">sim</span>' : '';
       return '<tr><td>' + esc(clock(r.ts)) + '</td><td>' + dash(r.team) + '</td>' +
         '<td>' + esc(r.provider) + sim + '</td><td class="' + cls + '">' + (r.status || '-') + '</td>' +
-        '<td>' + r.tokens + '</td><td>' + r.ms + ' ms</td><td>' + money(r.inr) + '</td>' +
+        '<td>' + r.tokens + '</td><td>' + latency(r.ms) + '</td><td>' + money(r.inr) + '</td>' +
         '<td>' + (r.cache === 'hit' ? 'hit' : '<span class="muted">' + (r.cache || '-') + '</span>') + '</td>' +
         '<td>' + dash(r.fallbacks) + '</td></tr>';
     }).join('');

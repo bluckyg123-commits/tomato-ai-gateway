@@ -79,8 +79,10 @@ is needed.
    **DeepSeek** are slots in `.env.example` with their real base URLs and no
    keys. Add a key and a model id to any slot and it joins routing, the fallback
    order, the dashboard and the eval grid with no code change; leave it empty and
-   the dashboard lists it as not configured and nothing is routed to it. This
-   deployment has no keys in any slot, which is why its provider list is empty.
+   the dashboard lists it as not configured and nothing is routed to it. The
+   deployment this was built on has Groq and Gemini set and serves real traffic;
+   the other three slots are empty, so its provider table lists three configured
+   entries and nothing else.
 
    `gemini_strong` is not a fourth secret: it inherits `GEMINI_API_KEY`. It is a
    second model on the same vendor, and this runbook calls it that. It exists
@@ -97,6 +99,8 @@ is needed.
    service still starts and `/healthz` still answers 200, but its provider list
    is empty (`"usable": []`, `"vendors": []`), the landing page says
    **degraded**, and every chat request returns 503 naming the variables to set.
+   That is what this deployment looked like before its keys were added, and it is
+   the state a fresh deploy starts in.
    That is how one deployment spent an evening: providers listed as usable
    because a base URL and a model id were present, with no key behind any of
    them. A provider now counts as usable only with a base URL, a model **and** a

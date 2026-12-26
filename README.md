@@ -103,17 +103,48 @@ Proven, with the evidence named:
   gateway adds 3.4-6.3 ms per request; at 500 concurrent the upstream stub
   saturates before the gateway does, so the ceiling is not claimed.
 
+### The live deployment, measured
+
+The deployed instance at <https://tomato-gateway.onrender.com/> is configured and
+serving with two vendors. These are measurements taken through the public URL,
+not against a stub:
+
+- **A real Groq call**: `POST /v1/chat/completions` on the `cheapest` policy,
+  model `auto` → HTTP 200 in **1.21 s**, `X-Tomato-Provider: groq`, model
+  `openai/gpt-oss-120b`, and the provider's own usage: **280 tokens**
+  (82 prompt, 198 completion, 181 of those reasoning tokens).
+- **Cross-vendor fallback, both directions**: with `X-Tomato-Chaos:
+  fail-provider=groq` on a question the cache had never seen → HTTP 200 in
+  0.93 s, `X-Tomato-Provider: gemini`, `X-Tomato-Fallbacks: groq`, model
+  `gemini-3.5-flash-lite`, 20 tokens. With `fail-provider=gemini` → served by
+  **groq**, 134 tokens.
+- **The semantic cache against a real embedder and a real model**: the same
+  question twice at temperature 0 → first `X-Tomato-Cache: miss`, 142 tokens;
+  second `X-Tomato-Cache: hit`, provider `cache`, usage
+  `{prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}`, **₹0.00**, same
+  answer text, 0.58 s.
+- **Budget refusal**: a team with a 0.0001 INR budget → **429 `budget_exceeded`**
+  in 0.20 s.
+- **Every read route is public and every write is gated**: `/`, `/healthz`,
+  `/docs`, `/api/eval/dashboard`, `/api/eval/control`, `/api/eval/traces/summary`
+  and `/api/eval/providers` answer anonymously; `POST /api/eval/team` without a
+  key answers 401.
+
 Not proven, and said plainly:
 
-- **Groq has never been called.** No Groq key was available during the build, so
-  everything about Groq is the same code path as Gemini plus a stub.
-- **No end-to-end run with two real vendors at once**, so cross-vendor fallback
-  is proven against stubs and against one real vendor only.
-- **The deployed instance has no database and no provider keys yet**, so a chat
-  request there returns `503 providers_unavailable`. That is the honest answer,
-  and it is what `/healthz` reports.
-- **The semantic cache has never hit on a real embedding of two real prompts**;
-  it is proven against a stub embedder and against a real 768-wide embedding.
+- **The deployed instance has no `DATABASE_URL`**, so its traces are held in
+  memory: history resets when the free host sleeps, and the dashboard is empty
+  again after a restart. Postgres is proven against Neon on this code, not on
+  this deployment.
+- **No load run against real vendors.** The 3.4-6.3 ms gateway overhead and the
+  500-concurrent ceiling are measured against a stub, as
+  [WALKTHROUGH.md](WALKTHROUGH.md) says.
+- **The OpenRouter, Together and DeepSeek slots have no keys** and have never
+  been called. They are configuration slots, and the dashboard shows them as not
+  configured.
+- **The eval grid has only been run against stub providers.** The background
+  runner, the scoring and the promotion rule are proven; a real eval run against
+  real vendors has not been done.
 
 The detail sections below cover each module, its configuration, and the failure
 modes it refuses to hide.

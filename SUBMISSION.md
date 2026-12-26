@@ -96,16 +96,18 @@ with the reason when a configured dependency is unreachable.
   a real Gemini embedding call (`gemini-embedding-2`, 768 dimensions) both
   succeeded on a real key. A real Neon Postgres accepted the schema, pgvector and
   every round trip.
-- **Groq was never called**: no Groq key was available, so Groq is the same code
-  path as Gemini plus a stub.
-- There has been no run with two real vendors at once, so cross-vendor failover is
-  proven against stubs.
-- The deployed instance currently has no `DATABASE_URL` and no provider key, so a
-  chat request there returns `503 providers_unavailable`; `/healthz` says exactly
-  that.
-- The semantic cache is proven against a stub embedder, and the embedding call is
-  proven against the real API, but the two have not been exercised together on
-  real prompts.
+- **Both vendors answered through the live URL**: Groq returned 200 in 1.21 s and
+  reported 280 tokens for a real call; with Groq forced to fail, Gemini served
+  the request and the response header named the fallback; the reverse direction
+  worked too.
+- **The semantic cache hit on a real embedding of a real prompt**: the second
+  identical request at temperature 0 came back with zero tokens, ₹0.00 and the
+  same answer.
+- The deployed instance has no `DATABASE_URL`, so its traces live in memory and
+  reset when the free host sleeps. Postgres is proven against Neon on this code,
+  not on the deployment.
+- The eval grid has been run against stub providers, not against real vendors,
+  and the three optional provider slots have no keys and have never been called.
 
 I would rather hand over those four lines than a demo that breaks in front of a
 reviewer.
