@@ -319,6 +319,10 @@ refreshes every 5 seconds and shows:
 - with no traces at all, an empty state that says so and prints the two curl
   commands that make the first request, using the deployment's own origin
 
+A cache hit is recorded with the provider `cache`, which is not a provider: those
+rows are kept out of the provider table, and the shares stay a share of all
+traffic, so the bars fall short of 100% when part of the window came from cache.
+
 The page refreshes itself every 10 seconds, which is gentle because the free
 instance sleeps. It asks for nothing at all while the tab is hidden, it catches
 up the moment the tab is visible again, and it stops after four failed refreshes
@@ -326,7 +330,7 @@ instead of hammering a service that is down; the footer says how long ago the
 last good refresh was. A number that changes gets a brief colour flash, and
 `prefers-reduced-motion` turns that off.
 
-![The live dashboard on the deployment as it stands today: degraded, no provider configured, the today block saying it has not enough data for a projection, and the two commands that make the first request](docs/dashboard.png)
+![The live dashboard with six real requests: groq served four, gemini served one after a forced groq failure, and one request was answered from the semantic cache with zero tokens; the today block says there is not yet enough data for a projection](docs/dashboard.png)
 
 A request is marked synthetic when its provider's base URL is a local address,
 or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
