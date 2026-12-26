@@ -157,9 +157,9 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 64 pass with no Postgres and no Redis.
+- 70 pass with no Postgres and no Redis.
 - 8 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
-  otherwise (72 pass in total). They use a real Postgres and a real Redis, and the Postgres ones
+  otherwise (78 pass in total). They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
 
 ```sh
@@ -175,8 +175,17 @@ one embedding call per request. When on:
 - The lookup happens after admission, so a hit still counts against the rate
   limit, costs no tokens, and returns `usage` of zero because this request
   really did cost nothing.
-- The key includes the team hash, the embedding model name, the requested model
-  and the temperature. A model change cannot serve a stale hit.
+- The key includes the team hash, the embedding model name, the requested model,
+  the temperature, and every output-shaping field: `response_format`,
+  `max_tokens`, `stop`, `top_p`, `n`, `seed`, the penalties and the logprobs
+  switches. Two requests that could produce different text never share a hit.
+- A hit is validated before it is served. If the caller asked for JSON, a cached
+  reply that no longer parses, or no longer carries the required keys, is a miss.
+- Numbers and ID-like tokens must match exactly. "Where is order 8841" and
+  "where is order 8842" sit almost on top of each other in embedding space and
+  are different questions; every digit run and every uppercase identifier is
+  compared, and any difference is a miss. This is the rule that keeps a semantic
+  cache from answering the wrong customer's question confidently.
 - Streams, tool calls and anything above temperature 0.3 are never cached.
 - Every entry expires after `CACHE_TTL_SECONDS` (default an hour), so an answer
   that was right last week is not served today. Expired rows are skipped by the

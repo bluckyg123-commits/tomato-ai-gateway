@@ -297,9 +297,12 @@ def create_app(store=None) -> FastAPI:
         use_cache = cache is not None and embedder is not None and semantic_cache.cacheable(body)
         vector = None
         if use_cache:
+            text = semantic_cache.cache_text(body["messages"])
+            sig = semantic_cache.signature(text)
             try:
-                vector = await embedder.embed(semantic_cache.cache_text(body["messages"]))
-                hit = await cache.lookup(key, semantic_cache.model_key(body, embedder.model), vector)
+                vector = await embedder.embed(text)
+                hit = await cache.lookup(key, semantic_cache.model_key(body, embedder.model), vector,
+                                         sig, lambda payload: semantic_cache.schema_ok(body, payload))
             except Exception:
                 vector, hit = None, None  # a cache that cannot answer is a miss, never an error
             if hit is not None:
@@ -373,7 +376,8 @@ def create_app(store=None) -> FastAPI:
                 meta["X-Tomato-Cache"] = "miss"
                 if vector is not None and semantic_cache.cacheable(body, attempt.payload):
                     try:
-                        await cache.store(key, semantic_cache.model_key(body, embedder.model), vector, attempt.payload)
+                        await cache.store(key, semantic_cache.model_key(body, embedder.model), vector,
+                                          attempt.payload, sig)
                     except Exception:
                         pass  # a cache that cannot store must not fail the request
             return JSONResponse(attempt.payload, attempt.response.status_code, headers=meta)

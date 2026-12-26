@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from app.cache import MemoryCache, PgCache, cache_text, cacheable, model_key, settings
+from app.cache import MemoryCache, PgCache, cache_text, cacheable, model_key, schema_ok, settings, signature
 
 PG = os.getenv("TEST_PG_DSN")
 
@@ -62,7 +62,7 @@ def test_memory_cache_entries_expire():
         await cache.store("team1", "key", [1, 0, 0, 0], {"answer": 1})
         assert await cache.lookup("team1", "key", [1, 0, 0, 0]) is not None
         # backdate the entry past its TTL, as if an hour had passed
-        cache._rows[("team1", "key")][0] = ([1, 0, 0, 0], {"answer": 1}, time.time() - 1)
+        cache._rows[("team1", "key")][0] = ([1, 0, 0, 0], {"answer": 1}, time.time() - 1, [])
         assert await cache.lookup("team1", "key", [1, 0, 0, 0]) is None
 
     asyncio.run(run())
@@ -169,3 +169,55 @@ def test_build_embedder_uses_the_env_model_and_dim(monkeypatch):
     assert embedder.dim == 768
     monkeypatch.delenv("SEMANTIC_CACHE")
     assert build_embedder() is None
+
+
+def test_output_shape_is_part_of_the_key():
+    """Different max_tokens, response_format or stop list means a different answer."""
+    base = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    assert model_key(base, "e") == model_key({"messages": base["messages"], "model": "m"}, "e")
+    assert model_key({**base, "max_tokens": 50}, "e") != model_key({**base, "max_tokens": 100}, "e")
+    assert model_key({**base, "response_format": {"type": "json_object"}}, "e") != model_key(base, "e")
+    assert model_key({**base, "stop": ["\n"]}, "e") != model_key(base, "e")
+    assert model_key({**base, "temperature": 0}, "e") != model_key({**base, "temperature": 0.2}, "e")
+    assert model_key({**base, "top_p": 0.5}, "e") != model_key(base, "e")
+
+
+def test_a_hit_that_fails_the_requested_schema_is_a_miss():
+    """A cached reply is only replayable if it still satisfies this request."""
+    body = {"response_format": {"type": "json_schema",
+                                "json_schema": {"name": "r", "schema": {"required": ["total"]}}}}
+    good = {"choices": [{"message": {"content": '{"total": 12}'}}]}
+    bad = {"choices": [{"message": {"content": '{"subtotal": 12}'}}]}
+    prose = {"choices": [{"message": {"content": "about twelve"}}]}
+    assert schema_ok(body, good)
+    assert not schema_ok(body, bad)     # parses, but the required key is gone
+    assert not schema_ok(body, prose)   # not JSON at all
+    assert schema_ok({}, prose)         # nothing was asked for, so nothing to check
+
+    async def run():
+        cache = MemoryCache()
+        validator = lambda payload: schema_ok(body, payload)
+        await cache.store("t", "k", [1, 0, 0], bad, [])
+        assert await cache.lookup("t", "k", [1, 0, 0], [], validator) is None
+        await cache.store("t", "k", [1, 0, 0], good, [])
+        assert await cache.lookup("t", "k", [1, 0, 0], [], validator) == good
+
+    asyncio.run(run())
+
+
+def test_prompts_that_differ_in_a_number_never_share_a_hit():
+    """Near-identical prompts, different order numbers: a miss, every time."""
+    a = cache_text([{"role": "user", "content": "where is order 8841"}])
+    b = cache_text([{"role": "user", "content": "where is order 8842"}])
+    assert signature(a) != signature(b)
+    assert signature("order ORD-8841 for 2 units") == ["i:ORD-8841", "n:2", "n:8841"]
+    assert signature("no digits here at all") == []
+
+    async def run():
+        cache = MemoryCache(max_distance=0.5)  # deliberately loose: similarity alone would hit
+        payload = {"choices": [{"message": {"content": "it shipped"}}]}
+        await cache.store("t", "k", [1, 0, 0], payload, signature(a))
+        assert await cache.lookup("t", "k", [1, 0, 0], signature(a)) == payload
+        assert await cache.lookup("t", "k", [1, 0, 0], signature(b)) is None
+
+    asyncio.run(run())

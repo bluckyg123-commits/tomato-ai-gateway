@@ -30,7 +30,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import providers as pv  # noqa: E402
 from app.main import app  # noqa: E402
-from app.cache import MemoryCache  # noqa: E402
+from app.cache import MemoryCache, cache_text, model_key, signature  # noqa: E402
 from app.store import MemoryStore  # noqa: E402
 
 STATE = {"modes": {}, "tokens": 10, "delay": 0.0, "seen": [], "content": None, "contents": []}
@@ -402,3 +402,62 @@ def test_cache_off_by_default():
     key = new_key()
     ask(key, "hi")
     assert "x-tomato-cache" not in ask(key, "hi").headers
+
+
+# --- the cache may never serve an answer to a different question ----------
+
+class StubEmbedder:
+    """Every text looks identical to this: the worst case for a semantic cache."""
+
+    model = "stub-embed"
+    dim = 4
+
+    async def embed(self, text):
+        return [1.0, 0.0, 0.0, 0.0]
+
+
+def with_cache(distance=0.5):
+    app.state.cache = MemoryCache(max_distance=distance, ttl_seconds=60)
+    app.state.embedder = StubEmbedder()
+    app.state.cache_ready = True
+
+
+def test_a_different_order_number_is_never_a_cache_hit():
+    with_cache()
+    STATE["content"] = "it shipped"          # a reply worth caching
+    key = new_key()
+    first = ask(key, "where is order 8841")
+    assert first.headers.get("x-tomato-cache") == "miss"
+    second = ask(key, "where is order 8842")  # same embedding, different number
+    assert second.headers.get("x-tomato-cache") == "miss"
+    assert len(STATE["seen"]) == 2            # both went to a provider
+    third = ask(key, "where is order 8841")   # the same question really is a hit
+    assert third.headers.get("x-tomato-cache") == "hit"
+    assert len(STATE["seen"]) == 2
+
+
+def test_a_cached_reply_that_fails_the_requested_schema_is_a_miss():
+    with_cache()
+    key = new_key()
+    body = {"response_format": {"type": "json_schema",
+                                "json_schema": {"name": "r", "schema": {"required": ["total"]}}}}
+    request_body = {"model": "auto", "messages": [{"role": "user", "content": "where is order 8841"}], **body}
+    text = cache_text(request_body["messages"])
+    # as if a prose reply for this exact prompt had been cached earlier
+    asyncio.run(
+        app.state.cache.store(hashlib.sha256(key.encode()).hexdigest(),
+                              model_key(request_body, "stub-embed"), [1.0, 0.0, 0.0, 0.0],
+                              {"choices": [{"message": {"content": "about twelve"}}]},
+                              signature(text)))
+    r = ask(key, "where is order 8841", **body)
+    assert r.headers.get("x-tomato-cache") != "hit"   # the stale shape was not served
+
+
+def test_a_different_response_format_is_not_a_hit():
+    with_cache()
+    STATE["content"] = "hi"
+    key = new_key()
+    assert ask(key, "same words").headers.get("x-tomato-cache") == "miss"
+    r = ask(key, "same words", response_format={"type": "json_object"})
+    assert r.headers.get("x-tomato-cache") != "hit"   # a different shape is not the same request
+    assert len(STATE["seen"]) >= 2
