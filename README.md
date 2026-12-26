@@ -310,7 +310,7 @@ instead of hammering a service that is down; the footer says how long ago the
 last good refresh was. A number that changes gets a brief colour flash, and
 `prefers-reduced-motion` turns that off.
 
-![The live dashboard in its empty state on the deployment as it stands today: degraded, no provider configured, and the two commands that make the first request](docs/dashboard.png)
+![The live dashboard on the deployment as it stands today: degraded, no provider configured, the today block saying it has not enough data for a projection, and the two commands that make the first request](docs/dashboard.png)
 
 A request is marked synthetic when its provider's base URL is a local address,
 or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
