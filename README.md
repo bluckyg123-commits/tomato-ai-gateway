@@ -275,16 +275,31 @@ Storage is pgvector with cosine distance, an exact scan for now: an ivfflat
 index needs data to tune its lists against.
 
 ## Dashboard
-`GET /api/eval/dashboard` is a page that refreshes every 5 seconds and shows:
+`GET /api/eval/dashboard` is one HTML page, no framework and no build step, that
+refreshes every 5 seconds and shows:
 
-- the window totals: requests, error rate, p50, p95, spend in INR
-- per team: requests, error rate, p50, p95, spend, tokens
-- per provider: requests, error rate, p50, p95, tokens
-- the last 50 requests one row each: time, route, provider, model, tokens, INR,
-  latency, cache hit or miss, which provider was the fallback, and the error
+- a status pill that reads **serving** with the providers that are configured, or
+  **degraded** when none is
+- the window totals: requests, error rate, p50, p95, spend in INR, cache hit rate
+  and fallback count
+- requests and spend over time, 24 buckets drawn as plain SVG
+- per provider: vendor, model, whether it is configured, and its share of traffic
+- per team: requests, errors, p50, p95, tokens, spend
+- the last 50 requests one row each: time, team, provider, status, tokens, cost,
+  latency, cache hit or miss, and which provider was the fallback
 - a banner across the top when any request in the window came from a stub
   provider, saying how many, because a simulated latency must never be shown as
   a real provider's
+- dark by default with a light theme, both remembered, `?theme=light|dark` for a
+  link, breakpoints at 900px and 480px, and `prefers-reduced-motion` respected
+- with no traces at all, an empty state that says so and prints the two curl
+  commands that make the first request, using the deployment's own origin
+
+![The live dashboard in its empty state on the deployment as it stands today: degraded, no provider configured, and the two commands that make the first request](docs/dashboard.png)
+
+A request is marked synthetic when its provider's base URL is a local address,
+or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
+the page cannot be wrong about it.
 
 A request is marked synthetic when its provider's base URL is a local address,
 or when `SYNTHETIC_TRACES=true` is set. The mark travels on the trace itself, so
@@ -324,8 +339,13 @@ Set `ADMIN_KEY` and every `/api/eval` route answers 401 without it. Two ways to
 send it, because a browser cannot put a header on a navigation:
 
 ```sh
-curl -s https://tomato-gateway.onrender.com/api/eval/providers -H "X-Admin-Key: $ADMIN_KEY"
-# or open the page with the key in the query string
+# reading needs no key: the dashboard, the trace summary and the provider list
+curl -s https://tomato-gateway.onrender.com/api/eval/providers
+# writing does
+curl -s -X POST https://tomato-gateway.onrender.com/api/eval/team \
+  -H "X-Admin-Key: $ADMIN_KEY" -H 'content-type: application/json' \
+  -d '{"rpm":60,"budget_inr":100}'
+# a browser page cannot send a header, so a page may pass it in the query string
 # https://tomato-gateway.onrender.com/api/eval/dashboard?admin_key=$ADMIN_KEY
 ```
 
