@@ -15,6 +15,19 @@ serve a wrong answer:
 
 The embedding call is behind `Embedder`, so tests use a stub and production
 calls Gemini. A cache that cannot answer is a miss, never an error.
+
+The embedding model is `gemini-embedding-2`, checked against Google's docs on
+2026-12-26: `text-embedding-004` is shut down, embedding-2 is the stable
+replacement, it accepts `outputDimensionality` between 128 and 3072, and it
+normalises a truncated vector for us. We ask for 768 explicitly rather than
+taking the 3072 default, because the pgvector column is 768 wide and a silent
+change of width would turn every lookup into a miss instead of an error.
+`gemini-embedding-2` does not accept `taskType`; sending it is an error, so we
+do not.
+
+UNVERIFIED WITHOUT A KEY: the request shape below is written from the docs and
+is covered by a test against a fake transport, not by a real call. The first
+real call with a Gemini key proves the model id and the width.
 """
 import hashlib
 import json
@@ -27,7 +40,7 @@ import httpx
 DEFAULT_MAX_DISTANCE = 0.08  # cosine distance; ~0.92 similarity
 DEFAULT_TTL_SECONDS = 3600
 DEFAULT_DIM = 768
-DEFAULT_EMBED_MODEL = "text-embedding-004"
+DEFAULT_EMBED_MODEL = "gemini-embedding-2"  # text-embedding-004 is shut down
 MAX_TEMPERATURE = 0.3
 
 
@@ -97,20 +110,33 @@ def _literal(vector: list[float]) -> str:
 class GeminiEmbedder:
     """Gemini's embedding endpoint. One text in, one vector out."""
 
-    def __init__(self, api_key: str, model: str = DEFAULT_EMBED_MODEL, base_url: str | None = None):
+    def __init__(self, api_key: str, model: str = DEFAULT_EMBED_MODEL, base_url: str | None = None,
+                 dim: int = DEFAULT_DIM, client: httpx.AsyncClient | None = None):
         self.api_key = api_key
         self.model = model
+        self.dim = dim
         self.base_url = (base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
-        self.client = httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3))
+        self.client = client or httpx.AsyncClient(timeout=httpx.Timeout(10, connect=3))
+
+    def body(self, text: str) -> dict:
+        """The request we send. Width is asked for, never inherited from a default."""
+        return {
+            "model": f"models/{self.model}",
+            "content": {"parts": [{"text": text}]},
+            "outputDimensionality": self.dim,
+        }
 
     async def embed(self, text: str) -> list[float]:
         r = await self.client.post(
             f"{self.base_url}/models/{self.model}:embedContent",
             headers={"x-goog-api-key": self.api_key},
-            json={"model": f"models/{self.model}", "content": {"parts": [{"text": text}]}},
+            json=self.body(text),
         )
         r.raise_for_status()
-        return [float(v) for v in r.json()["embedding"]["values"]]
+        vector = [float(v) for v in r.json()["embedding"]["values"]]
+        if len(vector) != self.dim:
+            raise ValueError(f"embedding width {len(vector)} does not match the requested {self.dim}")
+        return vector
 
 
 class MemoryCache:
@@ -204,6 +230,15 @@ class PgCache:
         await self.pool.execute("DELETE FROM cache_entries WHERE expires_at < now() - interval '1 day'")
 
 
+def embed_dim() -> int:
+    """Width from the environment, with the schema's width as the default."""
+    try:
+        dim = int(os.getenv("EMBED_DIM", DEFAULT_DIM))
+    except ValueError:
+        return DEFAULT_DIM
+    return dim if 128 <= dim <= 3072 else DEFAULT_DIM  # embedding-2's documented range
+
+
 def build_embedder() -> "GeminiEmbedder | None":
     """The embedder, if the flag and the key are both there."""
     if os.getenv("SEMANTIC_CACHE") != "true":
@@ -211,7 +246,8 @@ def build_embedder() -> "GeminiEmbedder | None":
     key = (os.getenv("GEMINI_API_KEY") or "").strip()
     if not key:
         return None
-    return GeminiEmbedder(key, os.getenv("EMBED_MODEL") or DEFAULT_EMBED_MODEL, os.getenv("GEMINI_BASE_URL_EMBED"))
+    return GeminiEmbedder(key, os.getenv("EMBED_MODEL") or DEFAULT_EMBED_MODEL,
+                          os.getenv("GEMINI_BASE_URL_EMBED"), dim=embed_dim())
 
 
 def fingerprint(text: str) -> str:

@@ -112,7 +112,8 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | `REDIS_URL` | Redis URL. Empty means per-worker rate limit and breakers, and no trace stream |
 | `GATEWAY_URL`, `AGENT_API_KEY` | how the refund agent reaches the gateway |
 | `SEMANTIC_CACHE` | `true` turns the cache on. Off by default: it costs one embedding call per request |
-| `EMBED_MODEL` | embedding model id, default `text-embedding-004`. It is part of the cache key |
+| `EMBED_MODEL` | embedding model id, default `gemini-embedding-2`. It is part of the cache key |
+| `EMBED_DIM` | embedding width, default `768`, which is also the pgvector column width. It is sent as `outputDimensionality`, so the model is never asked for a default width |
 | `CACHE_MAX_DISTANCE` | cosine distance a hit may have, default `0.08` (about 0.92 similarity) |
 | `CACHE_TTL_SECONDS` | how long an entry may be served, default `3600` |
 

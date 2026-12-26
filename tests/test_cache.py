@@ -94,3 +94,78 @@ def test_pgvector_cache_and_ttl():
             await pool.close()
 
     asyncio.run(run())
+
+
+def test_the_embedder_asks_for_the_current_model_at_768():
+    """gemini-embedding-2, 768 asked for explicitly. text-embedding-004 is shut down."""
+    import json
+
+    import httpx
+
+    from app.cache import DEFAULT_DIM, DEFAULT_EMBED_MODEL, GeminiEmbedder
+
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        seen["body"] = json.loads(request.content or b"{}")
+        seen["key"] = request.headers.get("x-goog-api-key")
+        return httpx.Response(200, json={"embedding": {"values": [0.5] * 768}})
+
+    async def run():
+        embedder = GeminiEmbedder("k", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        vector = await embedder.embed("hello")
+        assert len(vector) == 768
+
+    asyncio.run(run())
+    assert DEFAULT_EMBED_MODEL == "gemini-embedding-2"
+    assert DEFAULT_DIM == 768
+    assert seen["url"].endswith("/models/gemini-embedding-2:embedContent")
+    assert seen["body"]["model"] == "models/gemini-embedding-2"
+    assert seen["body"]["outputDimensionality"] == 768  # asked for, not inherited
+    assert "taskType" not in seen["body"]               # embedding-2 rejects it
+    assert seen["key"] == "k"
+
+
+def test_a_vector_of_the_wrong_width_fails_loudly():
+    """A silent width change would turn every lookup into a miss."""
+    import httpx
+
+    from app.cache import GeminiEmbedder
+
+    def handler(request):
+        return httpx.Response(200, json={"embedding": {"values": [0.5] * 3}})
+
+    async def run():
+        embedder = GeminiEmbedder("k", client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        with pytest.raises(ValueError):
+            await embedder.embed("hello")
+
+    asyncio.run(run())
+
+
+def test_embed_dim_comes_from_the_environment(monkeypatch):
+    from app.cache import embed_dim
+
+    monkeypatch.delenv("EMBED_DIM", raising=False)
+    assert embed_dim() == 768
+    monkeypatch.setenv("EMBED_DIM", "1536")
+    assert embed_dim() == 1536
+    monkeypatch.setenv("EMBED_DIM", "99999")   # outside embedding-2's documented range
+    assert embed_dim() == 768
+    monkeypatch.setenv("EMBED_DIM", "nope")
+    assert embed_dim() == 768
+
+
+def test_build_embedder_uses_the_env_model_and_dim(monkeypatch):
+    from app.cache import build_embedder
+
+    monkeypatch.setenv("SEMANTIC_CACHE", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.delenv("EMBED_MODEL", raising=False)
+    monkeypatch.delenv("EMBED_DIM", raising=False)
+    embedder = build_embedder()
+    assert embedder.model == "gemini-embedding-2"
+    assert embedder.dim == 768
+    monkeypatch.delenv("SEMANTIC_CACHE")
+    assert build_embedder() is None

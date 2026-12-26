@@ -204,7 +204,10 @@ def create_app(store=None) -> FastAPI:
             if embedder is not None:  # no flag or no key means no cache, not a broken one
                 distance, ttl = semantic_cache.settings()
                 if isinstance(store, PostgresStore):
-                    cache = semantic_cache.PgCache(store.pool, max_distance=distance, ttl_seconds=ttl)
+                    # The column width follows the embedder, so a change of width
+                    # recreates the table instead of silently missing every lookup.
+                    cache = semantic_cache.PgCache(store.pool, dim=embedder.dim,
+                                                   max_distance=distance, ttl_seconds=ttl)
                     await cache.start()
                 else:
                     cache = semantic_cache.MemoryCache(max_distance=distance, ttl_seconds=ttl)
