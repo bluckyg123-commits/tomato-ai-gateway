@@ -14,12 +14,13 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 from . import agent
+from . import cache as semantic_cache
 from . import dashboard
 from . import providers as pv
 from . import schema as json_schema
 from .guard import blocked, redact
 from .limits import Reservation, estimate_cost
-from .store import MemoryStore, build_store
+from .store import MemoryStore, PostgresStore, build_store
 
 MESSAGES = {
     "rate_limit_exceeded": "Rate limit exceeded",
@@ -186,6 +187,8 @@ def create_app(store=None) -> FastAPI:
 
     app = FastAPI(title="Tomato AI Gateway", lifespan=lifespan)
     app.state.store = store
+    app.state.cache = None
+    app.state.embedder = None
 
     async def get_store(request: Request):
         store = request.app.state.store
@@ -194,6 +197,17 @@ def create_app(store=None) -> FastAPI:
         await store.start()  # idempotent
         if not getattr(request.app.state, "breakers_shared", False):
             request.app.state.breakers_shared = await pv.set_breakers(os.getenv("REDIS_URL"))
+        if not getattr(request.app.state, "cache_ready", False):
+            request.app.state.cache_ready = True
+            embedder = semantic_cache.build_embedder()
+            if embedder is not None:  # no flag or no key means no cache, not a broken one
+                distance, ttl = semantic_cache.settings()
+                if isinstance(store, PostgresStore):
+                    cache = semantic_cache.PgCache(store.pool, max_distance=distance, ttl_seconds=ttl)
+                    await cache.start()
+                else:
+                    cache = semantic_cache.MemoryCache(max_distance=distance, ttl_seconds=ttl)
+                app.state.cache, app.state.embedder = cache, embedder
         return store
 
     app.include_router(agent.router)
@@ -270,6 +284,27 @@ def create_app(store=None) -> FastAPI:
             "inr": 0.0,
             "error": "",
         }
+        cache = app.state.cache
+        embedder = app.state.embedder
+        use_cache = cache is not None and embedder is not None and semantic_cache.cacheable(body)
+        vector = None
+        if use_cache:
+            try:
+                vector = await embedder.embed(semantic_cache.cache_text(body["messages"]))
+                hit = await cache.lookup(key, semantic_cache.model_key(body, embedder.model), vector)
+            except Exception:
+                vector, hit = None, None  # a cache that cannot answer is a miss, never an error
+            if hit is not None:
+                await store.settle(res)  # nothing was spent, and the reservation goes back
+                if isinstance(hit.get("usage"), dict):
+                    # The reply was generated once, earlier. This request cost
+                    # nothing, and the usage it reports should say so.
+                    hit["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+                trace.update(provider="cache", status=200, tokens=0, inr=0.0,
+                             ms=round((time.perf_counter() - started) * 1000, 1))
+                spawn(store.trace(trace))
+                return JSONResponse(hit, 200, headers={"X-Tomato-Cache": "hit", "X-Tomato-Provider": "cache"})
+
         handed_off = False
         try:
             if body.get("stream"):
@@ -321,6 +356,13 @@ def create_app(store=None) -> FastAPI:
             meta = {"X-Tomato-Provider": attempt.name or "", "X-Tomato-Fallbacks": ",".join(attempt.fallbacks)}
             if spec is not None:
                 meta["X-Tomato-Schema"] = schema_state
+            if use_cache:
+                meta["X-Tomato-Cache"] = "miss"
+                if vector is not None and semantic_cache.cacheable(body, attempt.payload):
+                    try:
+                        await cache.store(key, semantic_cache.model_key(body, embedder.model), vector, attempt.payload)
+                    except Exception:
+                        pass  # a cache that cannot store must not fail the request
             return JSONResponse(attempt.payload, attempt.response.status_code, headers=meta)
         finally:
             if not handed_off:

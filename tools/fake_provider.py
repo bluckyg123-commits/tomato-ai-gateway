@@ -9,6 +9,7 @@ pretends to be a real model.
     python -m uvicorn tools.fake_provider:app --port 8090
 """
 import asyncio
+import hashlib
 import json
 import os
 import random
@@ -54,3 +55,24 @@ async def completions(request: Request):
                      "finish_reason": "stop"}],
         "usage": usage(),
     }
+
+
+EMBED_DIM = int(os.getenv("FAKE_EMBED_DIM", "768"))
+
+
+def _vector(text: str, dim: int = EMBED_DIM) -> list[float]:
+    """Deterministic pseudo-embedding: same text, same vector, no model needed."""
+    out: list[float] = []
+    seed = text.encode()
+    while len(out) < dim:
+        seed = hashlib.sha256(seed).digest()
+        out.extend((b - 128) / 128 for b in seed)
+    return out[:dim]
+
+
+@app.post("/v1beta/models/{model}:embedContent")
+async def embed(model: str, request: Request):
+    body = await request.json()
+    parts = ((body.get("content") or {}).get("parts") or [{}])
+    text = "".join(str(part.get("text", "")) for part in parts)
+    return {"embedding": {"values": _vector(text)}}

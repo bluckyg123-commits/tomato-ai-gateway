@@ -36,7 +36,7 @@ cp .env.example .env
 # the app reads .env itself on startup; exported variables override it
 
 python -m pytest -q
-# expect: 32 passed, 7 skipped
+# expect: 43 passed, 8 skipped
 # the 7 skips are the Postgres and Redis tests, which need a real server
 ```
 
@@ -111,6 +111,10 @@ is read from a file other than `.env` through your shell or `docker --env-file`.
 | `DATABASE_URL` | Postgres DSN. Empty means in-memory state, one worker only |
 | `REDIS_URL` | Redis URL. Empty means per-worker rate limit and breakers, and no trace stream |
 | `GATEWAY_URL`, `AGENT_API_KEY` | how the refund agent reaches the gateway |
+| `SEMANTIC_CACHE` | `true` turns the cache on. Off by default: it costs one embedding call per request |
+| `EMBED_MODEL` | embedding model id, default `text-embedding-004`. It is part of the cache key |
+| `CACHE_MAX_DISTANCE` | cosine distance a hit may have, default `0.08` (about 0.92 similarity) |
+| `CACHE_TTL_SECONDS` | how long an entry may be served, default `3600` |
 
 ## With Postgres and Redis
 
@@ -136,7 +140,7 @@ Then run the tests that were skipped before:
 
 ```sh
 python -m pytest -q
-# expect: 39 passed
+# expect: 51 passed
 ```
 
 ## Docker
@@ -152,7 +156,7 @@ docker run --env-file .env -p 8000:8000 tomato
 use an httpx transport that answers the way a provider would, including broken
 ones.
 
-- 32 pass with no Postgres and no Redis.
+- 43 pass with no Postgres and no Redis.
 - 7 more run when `TEST_PG_DSN` and `TEST_REDIS_URL` are set, and are skipped
   otherwise. They use a real Postgres and a real Redis, and the Postgres ones
   drop and recreate their own tables.
@@ -173,7 +177,8 @@ not been deployed: that needs an account, and the runbook says so.
 
 - Complete against a stub provider: M1 (unified API, SSE, tool passthrough, team keys), M2 (policies, retry, fallback, breaker, chaos header), M3 (RPM, INR and token budgets, atomic across workers), M5 (redaction, blocked topics, schema repair), M8 (refund agent with tool calls)
 - Complete against a stub provider: M7 (traces in a Redis Stream, and a dashboard at /api/eval/dashboard with p50, p95, error rate and spend per team)
-- Pending: M4 (semantic cache), M6 (prompt registry and evals)
+- Complete against a stub embedder: M4 (semantic cache, per team, with a configurable threshold and TTL; the Gemini embedder has never run against a real key)
+- Pending: M6 (prompt registry and evals)
 - Never run against a real Groq or Gemini key. Every provider answer in the
   tests comes from a stub, so "complete" above means "complete against the
   contract", not "verified in production".
@@ -196,3 +201,6 @@ figures in WALKTHROUGH.md were written and run with Claude.
 2026-12-26: tool-based refund agent and two regression fixes written with Claude.
 2026-12-26: dashboard (summary endpoint and page) written with Claude; verified
 by rendering it in a headless browser against real Postgres and Redis traces.
+2026-12-26: semantic cache with a configurable threshold and TTL written with
+Claude, tested against real pgvector, with the embedding call served by the fake
+provider so the cache path could be exercised without a real key.

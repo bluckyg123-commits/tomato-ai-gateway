@@ -30,6 +30,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app import providers as pv  # noqa: E402
 from app.main import app  # noqa: E402
+from app.cache import MemoryCache  # noqa: E402
 from app.store import MemoryStore  # noqa: E402
 
 STATE = {"modes": {}, "tokens": 10, "delay": 0.0, "seen": [], "content": None, "contents": []}
@@ -97,6 +98,9 @@ def fresh():
     pv.client = httpx.AsyncClient(transport=Stub())
     pv.breakers = pv.MemoryBreakers()
     app.state.store = MemoryStore(pv.max_price())
+    app.state.cache = None
+    app.state.embedder = None
+    app.state.cache_ready = True  # keep get_store from building its own
     yield
 
 
@@ -322,3 +326,79 @@ def test_no_response_format_means_no_schema_work():
     r = ask(new_key())
     assert r.status_code == 200
     assert "x-tomato-schema" not in r.headers
+
+
+# --- M4: semantic cache ------------------------------------------------
+
+class StubEmbedder:
+    """Deterministic stand-in for Gemini embeddings: same text, same vector."""
+
+    model = "stub-embed"
+
+    async def embed(self, text):
+        return [b / 255 for b in hashlib.sha256(text.encode()).digest()[:8]]
+
+
+def enable_cache(ttl_seconds=60):
+    app.state.cache = MemoryCache(ttl_seconds=ttl_seconds)
+    app.state.embedder = StubEmbedder()
+    STATE["content"] = "a cached answer"  # a reply with no content is never cacheable
+
+
+def test_cache_hit_skips_the_provider():
+    enable_cache()
+    key = new_key()
+    first = ask(key, "what is a token")
+    second = ask(key, "what is a token")
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.headers["x-tomato-cache"] == "miss"
+    assert second.headers["x-tomato-cache"] == "hit"
+    assert len(STATE["seen"]) == 1          # the provider was called once
+    assert team_state(key)["spent_tokens"] == 10  # and the hit cost nothing
+    assert second.json()["usage"]["total_tokens"] == 0  # the reply is old, this request was free
+
+
+def test_cache_is_per_team():
+    enable_cache()
+    a, b = new_key(), new_key()
+    ask(a, "what is a token")
+    second = ask(b, "what is a token")
+    assert second.headers["x-tomato-cache"] == "miss"
+    assert len(STATE["seen"]) == 2
+
+
+def test_cache_skips_streams_and_tools():
+    enable_cache()
+    key = new_key()
+    streamed = ask(key, "hi", stream=True)
+    assert "x-tomato-cache" not in streamed.headers
+    tooled = ask(key, "hi", tools=[{"type": "function", "function": {"name": "f"}}])
+    assert "x-tomato-cache" not in tooled.headers
+
+
+def test_cache_skips_hot_temperature():
+    enable_cache()
+    key = new_key()
+    first = ask(key, "hi", temperature=0.9)
+    second = ask(key, "hi", temperature=0.9)
+    assert "x-tomato-cache" not in first.headers
+    assert "x-tomato-cache" not in second.headers
+    assert len(STATE["seen"]) == 2
+
+
+def test_cache_expires_so_a_stale_answer_is_not_served():
+    enable_cache()
+    key = new_key()
+    ask(key, "what is a token")
+    # as if the TTL had passed
+    for rows in app.state.cache._rows.values():
+        rows[0] = (rows[0][0], rows[0][1], 0.0)
+    second = ask(key, "what is a token")
+    assert second.headers["x-tomato-cache"] == "miss"
+    assert len(STATE["seen"]) == 2
+
+
+def test_cache_off_by_default():
+    key = new_key()
+    ask(key, "hi")
+    assert "x-tomato-cache" not in ask(key, "hi").headers

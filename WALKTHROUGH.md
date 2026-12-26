@@ -100,12 +100,37 @@ Two honest limits: a streaming request with a schema is passed through without
 validation, and the header says `skipped-stream`; and the repair turn is a
 second provider call, which is charged but may exceed the original reservation.
 
-## 6. Cache safety (M4, pending)
+## 6. Cache safety (M4)
 
-Not built yet. The constraints it will have to meet: key on the redacted
-request plus the model, include the team id in the key so one team's answers
-can never be served to another, and never cache a stream. Written down here so
-the decision is made before the code, not after.
+`app/cache.py`. Five rules, each one a way a cache can serve a wrong answer:
+
+1. **Per team.** The team's key hash is in every lookup and every insert. One
+   team's answer is never handed to another.
+2. **Per embedding model.** The model name is in the key, because two models put
+   the same text in different coordinate systems and mixing them compares
+   nonsense with confidence.
+3. **Only replay what is safe.** Non-stream, no tools, temperature at or below
+   0.3, a 200 with content. A stream cannot be replayed from a stored body, and a
+   tool call has side effects the client is waiting on.
+4. **Nothing lives forever.** Every entry has a TTL, an hour by default. A cached
+   answer is a claim about the world, and the world moves; the TTL is the
+   smallest honest bound on that. Expired rows are filtered out of the query and
+   swept from the table.
+5. **A broken cache is a miss.** Every embedding and cache call is wrapped: an
+   error falls through to the provider, it never fails the request.
+
+Money: the lookup happens after admission, so a hit still counts against the
+rate limit, and the reservation is settled with zero tokens. The hit also
+reports `usage` of zero, because reporting the original 300 tokens would make a
+free request look like a paid one in every cost dashboard downstream.
+
+Threshold and TTL are both configuration (`CACHE_MAX_DISTANCE`,
+`CACHE_TTL_SECONDS`) because both are judgement calls about this product's data:
+how similar is similar enough, and how stale is too stale. Neither should be a
+constant buried in code.
+
+Storage is pgvector, cosine distance, exact scan. An ivfflat index needs data to
+tune its lists against, so it goes in once there is data.
 
 ## 7. Measured, not estimated
 
